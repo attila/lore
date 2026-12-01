@@ -517,7 +517,7 @@ pub fn frontmatter_tags_unreadable(content: &str) -> bool {
 /// an explicit `[]`.
 fn read_frontmatter_tags(content: &str) -> Option<(Vec<String>, bool)> {
     let fm = extract_frontmatter(content)?;
-    let start = fm.find("tags:")?;
+    let start = find_top_level_key(&fm, "tags:")?;
     let rest = &fm[start + 5..];
 
     if let Some(inner) = flow_list_inner(rest) {
@@ -1233,6 +1233,27 @@ Body text that is definitely long enough.
     }
 
     #[test]
+    fn frontmatter_tags_text_inside_other_value_is_not_a_tags_key() {
+        let md = "---\ndescription: filter by tags: x\n---\n# x\n";
+        assert!(parse_frontmatter_tag_list(md).is_empty());
+        assert!(!frontmatter_tags_unreadable(md));
+    }
+
+    #[test]
+    fn frontmatter_subtags_key_is_not_a_tags_key() {
+        let md = "---\nsubtags: [a]\n---\n# x\n";
+        assert!(parse_frontmatter_tag_list(md).is_empty());
+        assert!(!frontmatter_tags_unreadable(md));
+    }
+
+    #[test]
+    fn frontmatter_real_tags_after_description_mentioning_tags() {
+        let md = "---\ndescription: filter by tags: x\ntags: [a, b]\n---\n# x\n";
+        assert_eq!(parse_frontmatter_tag_list(md), vec!["a", "b"]);
+        assert!(!frontmatter_tags_unreadable(md));
+    }
+
+    #[test]
     fn frontmatter_unclosed_flow_tags_do_not_swallow_later_keys() {
         let md = "---\ntags: [a, b\ntitle: x\nrelated: [y]\n---\n# x\n";
         assert!(parse_frontmatter_tag_list(md).is_empty());
@@ -1820,6 +1841,16 @@ Body long enough for a chunk.
     }
 
     #[test]
+    fn applies_when_flow_list_across_lines_crlf() {
+        let md = "---\r\ntags: [universal]\r\napplies_when:\r\n  tools: [Bash,\r\n    Edit]\r\n  bash_command_starts_with: [git]\r\n---\r\n\r\n# Hello\r\nBody long enough for a chunk.\r\n";
+        let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
+        assert!(malformed.is_empty(), "got: {malformed:?}");
+        let aw = aw.expect("predicate parsed");
+        assert_eq!(aw.tools, Some(vec!["Bash".to_string(), "Edit".to_string()]));
+        assert_eq!(aw.bash_command_starts_with, Some(vec!["git".to_string()]));
+    }
+
+    #[test]
     fn applies_when_flow_list_trailing_comma_and_bracket_on_next_line() {
         let md = "---\ntags: [universal]\napplies_when:\n  tools:\n    [\n      Bash,\n      Edit,\n    ]\n  bash_command_starts_with:\n    [\n    ]\n---\n\n# Hello\nBody long enough for a chunk.\n";
         let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
@@ -2291,6 +2322,14 @@ Body text long enough to chunk through heading mode.
     #[test]
     fn parse_language_flow_list_across_lines() {
         let md = "---\nlanguage: [javascript,\n  typescript]\n---\n# x\n";
+        let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
+        assert_eq!(langs, vec!["javascript", "typescript"]);
+        assert!(malformed.is_empty());
+    }
+
+    #[test]
+    fn parse_language_flow_list_across_lines_crlf() {
+        let md = "---\r\nlanguage: [javascript,\r\n  typescript]\r\ntags: [a]\r\n---\r\n# x\r\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["javascript", "typescript"]);
         assert!(malformed.is_empty());
