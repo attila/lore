@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Frontmatter lists split across several lines, as YAML formatters write them, now load in full, and
   ingest warns about a `tags:` key it cannot read. (#83)
 
+### Security
+
+- Opening a database whose write-ahead log file was crafted by someone else no longer returns stale
+  bytes from lore's memory. (#84)
+
 ## [0.6.0] - 2026-11-01
 
 ### Added
