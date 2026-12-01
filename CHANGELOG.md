@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Frontmatter lists split across several lines, as YAML formatters write them, now load in full, and
+  ingest warns about a `tags:` key it cannot read. (#83)
+
 ## [0.6.0] - 2026-11-01
 
 ### Added
