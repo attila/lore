@@ -2163,6 +2163,7 @@ fn index_single_file(
     let ChunkingAdvisories {
         malformed_applies_when,
         malformed_language,
+        tags_unreadable,
     } = advisories;
 
     // Surface malformed-predicate advisories on stderr from a single
@@ -2176,6 +2177,11 @@ fn index_single_file(
         eprintln!(
             "Warning: pattern {}: malformed applies_when ({}): {}",
             entry.file_path, entry.key, entry.reason
+        );
+    }
+    if tags_unreadable {
+        eprintln!(
+            "Warning: pattern {rel_path}: `tags:` is present but no tags could be read from it."
         );
     }
     // Per-pattern warning surface for language tokens is deliberately

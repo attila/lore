@@ -91,6 +91,9 @@ pub struct ChunkingAdvisories {
     /// no `language:` field, when the field is empty, or when every token
     /// is canonical.
     pub malformed_language: Vec<MalformedLanguageEntry>,
+    /// `true` when the frontmatter has a `tags:` key that yields no tags
+    /// and is not an explicit empty list (`tags: []`).
+    pub tags_unreadable: bool,
 }
 
 /// A single chunk of knowledge extracted from a markdown file.
@@ -164,6 +167,7 @@ pub fn chunk_by_heading_with_advisories(
     let applies_when_json = serialise_applies_when(applies_when.as_ref());
     let (language_list, malformed_language) = parse_frontmatter_language_list(content, source_file);
     let language_json = serialise_language_list(&language_list);
+    let tags_unreadable = frontmatter_tags_unreadable(content);
 
     let stripped = strip_frontmatter(content);
     let lines: Vec<&str> = stripped.lines().collect();
@@ -273,6 +277,7 @@ pub fn chunk_by_heading_with_advisories(
         ChunkingAdvisories {
             malformed_applies_when,
             malformed_language,
+            tags_unreadable,
         },
     )
 }
@@ -297,6 +302,7 @@ pub fn chunk_as_document_with_advisories(
     let applies_when_json = serialise_applies_when(applies_when.as_ref());
     let (language_list, malformed_language) = parse_frontmatter_language_list(content, source_file);
     let language_json = serialise_language_list(&language_list);
+    let tags_unreadable = frontmatter_tags_unreadable(content);
 
     let body = strip_frontmatter(content).trim().to_string();
     if body.len() < 10 {
@@ -305,6 +311,7 @@ pub fn chunk_as_document_with_advisories(
             ChunkingAdvisories {
                 malformed_applies_when,
                 malformed_language,
+                tags_unreadable,
             },
         );
     }
@@ -329,6 +336,7 @@ pub fn chunk_as_document_with_advisories(
         ChunkingAdvisories {
             malformed_applies_when,
             malformed_language,
+            tags_unreadable,
         },
     )
 }
@@ -495,31 +503,70 @@ pub fn frontmatter_near_miss_tags(content: &str, tag: &str) -> Vec<String> {
 /// Reuses the existing inline / block style logic from `extract_frontmatter_tags`
 /// so the two functions never drift.
 pub fn parse_frontmatter_tag_list(content: &str) -> Vec<String> {
-    let Some(fm) = extract_frontmatter(content) else {
-        return Vec::new();
-    };
-    let Some(start) = fm.find("tags:") else {
-        return Vec::new();
-    };
+    read_frontmatter_tags(content).map_or_else(Vec::new, |(tags, _)| tags)
+}
+
+/// Return `true` when the frontmatter has a `tags:` key that yields no tags
+/// and is not an explicit empty flow list (`tags: []`).
+pub fn frontmatter_tags_unreadable(content: &str) -> bool {
+    matches!(read_frontmatter_tags(content), Some((tags, false)) if tags.is_empty())
+}
+
+/// Read the `tags:` field. `None` when there is no frontmatter or no key;
+/// otherwise `(tags, is_empty_flow_list)`, where the flag is `true` only for
+/// an explicit `[]`.
+fn read_frontmatter_tags(content: &str) -> Option<(Vec<String>, bool)> {
+    let fm = extract_frontmatter(content)?;
+    let start = fm.find("tags:")?;
     let rest = &fm[start + 5..];
 
-    let first_line = rest.lines().next().unwrap_or("");
-    if let Some(bracket_start) = first_line.find('[')
-        && let Some(bracket_end) = first_line.find(']')
-        && bracket_start < bracket_end
-    {
-        return first_line[bracket_start + 1..bracket_end]
-            .split(',')
-            .map(|t| strip_outer_quotes(t.trim()))
-            .filter(|t| !t.is_empty())
-            .collect();
+    if let Some(inner) = flow_list_inner(rest) {
+        return Some((split_flow_items(inner), inner.trim().is_empty()));
     }
 
-    rest.lines()
+    let tags = rest
+        .lines()
         .skip(1)
         .take_while(|l| l.starts_with("  -") || l.starts_with("- "))
         .map(|l| strip_outer_quotes(l.trim_start_matches([' ', '-']).trim()))
         .filter(|l| !l.is_empty())
+        .collect();
+    Some((tags, false))
+}
+
+/// Return the text between `[` and the first `]` when `text`, ignoring
+/// leading whitespace including newlines, opens a flow list that closes.
+/// The list may span several lines but not reach a column-0 `key:` line.
+fn flow_list_inner(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('[')?;
+    let mut limit = 0;
+    for (i, line) in rest.split_inclusive('\n').enumerate() {
+        if i > 0 && !line.starts_with(char::is_whitespace) && starts_key(line) {
+            break;
+        }
+        limit += line.len();
+    }
+    let end = rest[..limit].find(']')?;
+    Some(&rest[..end])
+}
+
+/// `true` when `line`, ignoring leading whitespace, begins `name:`.
+fn starts_key(line: &str) -> bool {
+    let line = line.trim_start();
+    let name_len = line
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        .count();
+    name_len > 0 && line.as_bytes().get(name_len) == Some(&b':')
+}
+
+/// Split the inside of a flow list on commas, unquote each item and drop
+/// empty ones.
+fn split_flow_items(inner: &str) -> Vec<String> {
+    inner
+        .split(',')
+        .map(|t| strip_outer_quotes(t.trim()))
+        .filter(|t| !t.is_empty())
         .collect()
 }
 
@@ -565,23 +612,18 @@ pub fn parse_frontmatter_language_list(
     let rest = &fm[start + "language:".len()..];
     let first_line = rest.lines().next().unwrap_or("").trim();
 
-    let tokens: Vec<String> = if first_line.is_empty() {
+    let tokens: Vec<String> = if let Some(inner) = flow_list_inner(rest) {
+        split_flow_items(inner)
+            .into_iter()
+            .map(|t| t.to_lowercase())
+            .collect()
+    } else if first_line.is_empty() {
         // Block-list form: tokens live on subsequent indented lines.
         rest.lines()
             .skip(1)
             .take_while(|l| l.starts_with("  -") || l.starts_with("- "))
             .map(|l| strip_outer_quotes(l.trim_start_matches([' ', '-']).trim()).to_lowercase())
             .filter(|l| !l.is_empty())
-            .collect()
-    } else if let Some(bracket_start) = first_line.find('[')
-        && let Some(bracket_end) = first_line.find(']')
-        && bracket_start < bracket_end
-    {
-        // Flow-list form.
-        first_line[bracket_start + 1..bracket_end]
-            .split(',')
-            .map(|t| strip_outer_quotes(t.trim()).to_lowercase())
-            .filter(|t| !t.is_empty())
             .collect()
     } else {
         // Scalar form — single token on the same line as the key.
@@ -890,7 +932,30 @@ fn iter_applies_when_children(block: &str) -> Vec<AppliesWhenEntry> {
         if key.is_empty() {
             continue;
         }
-        let inline_value = line[colon + 1..].trim().to_string();
+        let mut inline_value = line[colon + 1..].trim().to_string();
+
+        // A flow list may open on the next line or stay open past the key
+        // line; join its continuation lines until the closing bracket.
+        if inline_value.is_empty() || inline_value.starts_with('[') {
+            let opens_next_line = inline_value.is_empty()
+                && lines.peek().is_some_and(|next| {
+                    leading_space_count(next) > 2 && next.trim().starts_with('[')
+                });
+            if opens_next_line || (inline_value.starts_with('[') && !inline_value.contains(']')) {
+                while !inline_value.contains(']') {
+                    let Some(next) = lines.peek() else { break };
+                    if !next.trim().is_empty()
+                        && (leading_space_count(next) <= 2 || starts_key(next))
+                    {
+                        break;
+                    }
+                    inline_value.push(' ');
+                    inline_value.push_str(next.trim());
+                    lines.next();
+                }
+                inline_value = inline_value.trim().to_string();
+            }
+        }
 
         // Collect 4-space-indented block-list items that follow.
         let mut block_items = Vec::new();
@@ -935,11 +1000,7 @@ fn parse_applies_when_value(entry: &AppliesWhenEntry) -> Result<Vec<String>, Str
                 if trimmed.is_empty() {
                     return Ok(Vec::new());
                 }
-                return Ok(trimmed
-                    .split(',')
-                    .map(|t| strip_outer_quotes(t.trim()))
-                    .filter(|t| !t.is_empty())
-                    .collect());
+                return Ok(split_flow_items(trimmed));
             }
             return Err("expected closing ']' in inline list".to_string());
         }
@@ -1133,6 +1194,85 @@ Body text that is definitely long enough.
 ";
         let tags = extract_frontmatter_tags(md);
         assert_eq!(tags, "alpha, beta, gamma");
+    }
+
+    #[test]
+    fn frontmatter_flow_tags_across_lines() {
+        let md = "---\ntags: [alpha,\n  beta,\n  gamma]\n---\n\n# Hello\n";
+        assert_eq!(
+            parse_frontmatter_tag_list(md),
+            vec!["alpha", "beta", "gamma"]
+        );
+    }
+
+    #[test]
+    fn frontmatter_flow_tags_trailing_comma_and_bracket_on_next_line() {
+        let md = "---\ntags:\n  [\n    alpha,\n    \"beta\",\n    gamma,\n  ]\ntitle: x\n---\n\n# Hello\n";
+        assert_eq!(
+            parse_frontmatter_tag_list(md),
+            vec!["alpha", "beta", "gamma"]
+        );
+        assert!(!frontmatter_tags_unreadable(md));
+    }
+
+    #[test]
+    fn frontmatter_multiline_flow_tags_keep_universal() {
+        let md = "---\ntags:\n  [\n    universal,\n    rust,\n  ]\n---\n\n# Hello\n";
+        assert!(frontmatter_has_tag(md, "universal"));
+    }
+
+    #[test]
+    fn frontmatter_flow_tags_across_lines_crlf() {
+        let md =
+            "---\r\ntags: [alpha,\r\n  beta,\r\n  gamma]\r\ntitle: x\r\n---\r\n\r\n# Hello\r\n";
+        assert_eq!(
+            parse_frontmatter_tag_list(md),
+            vec!["alpha", "beta", "gamma"]
+        );
+        assert!(!frontmatter_tags_unreadable(md));
+    }
+
+    #[test]
+    fn frontmatter_unclosed_flow_tags_do_not_swallow_later_keys() {
+        let md = "---\ntags: [a, b\ntitle: x\nrelated: [y]\n---\n# x\n";
+        assert!(parse_frontmatter_tag_list(md).is_empty());
+        assert!(frontmatter_tags_unreadable(md));
+    }
+
+    #[test]
+    fn frontmatter_tags_unreadable_cases() {
+        assert!(frontmatter_tags_unreadable("---\ntags:\n---\n# x\n"));
+        assert!(frontmatter_tags_unreadable("---\ntags: alpha\n---\n# x\n"));
+        assert!(frontmatter_tags_unreadable("---\ntags:\n  [\n---\n# x\n"));
+        assert!(!frontmatter_tags_unreadable("---\ntags: []\n---\n# x\n"));
+        assert!(!frontmatter_tags_unreadable(
+            "---\ntags:\n  [\n  ]\n---\n# x\n"
+        ));
+        assert!(!frontmatter_tags_unreadable("---\ntags: [a]\n---\n# x\n"));
+        assert!(!frontmatter_tags_unreadable(
+            "---\ntags:\n  - a\n---\n# x\n"
+        ));
+        assert!(!frontmatter_tags_unreadable("---\ntitle: x\n---\n# x\n"));
+        assert!(!frontmatter_tags_unreadable("# x\n"));
+    }
+
+    #[test]
+    fn chunk_advisories_flag_unreadable_tags_and_parse_multiline_tags() {
+        let body = "# Top\nEnough body text for a real chunk.\n";
+        let unreadable = format!("---\ntags:\n---\n{body}");
+        let (_, advisories) = chunk_by_heading_with_advisories(&unreadable, "p.md");
+        assert!(advisories.tags_unreadable);
+        let (_, advisories) = chunk_as_document_with_advisories(&unreadable, "p.md");
+        assert!(advisories.tags_unreadable);
+
+        let empty = format!("---\ntags: []\n---\n{body}");
+        let (_, advisories) = chunk_by_heading_with_advisories(&empty, "p.md");
+        assert!(!advisories.tags_unreadable);
+
+        let multiline = format!("---\ntags:\n  [\n    a,\n  ]\n---\n{body}");
+        let (chunks, advisories) = chunk_by_heading_with_advisories(&multiline, "p.md");
+        assert!(!advisories.tags_unreadable);
+        assert_eq!(chunks[0].tags, "a");
     }
 
     #[test]
@@ -1670,6 +1810,48 @@ Body long enough for a chunk.
     }
 
     #[test]
+    fn applies_when_flow_list_across_lines() {
+        let md = "---\ntags: [universal]\napplies_when:\n  tools: [Bash,\n    Edit]\n  bash_command_starts_with: [git]\n---\n\n# Hello\nBody long enough for a chunk.\n";
+        let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
+        assert!(malformed.is_empty(), "got: {malformed:?}");
+        let aw = aw.expect("predicate parsed");
+        assert_eq!(aw.tools, Some(vec!["Bash".to_string(), "Edit".to_string()]));
+        assert_eq!(aw.bash_command_starts_with, Some(vec!["git".to_string()]));
+    }
+
+    #[test]
+    fn applies_when_flow_list_trailing_comma_and_bracket_on_next_line() {
+        let md = "---\ntags: [universal]\napplies_when:\n  tools:\n    [\n      Bash,\n      Edit,\n    ]\n  bash_command_starts_with:\n    [\n    ]\n---\n\n# Hello\nBody long enough for a chunk.\n";
+        let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
+        assert!(malformed.is_empty(), "got: {malformed:?}");
+        let aw = aw.expect("predicate parsed");
+        assert_eq!(aw.tools, Some(vec!["Bash".to_string(), "Edit".to_string()]));
+        assert_eq!(aw.bash_command_starts_with, Some(Vec::new()));
+    }
+
+    #[test]
+    fn applies_when_unclosed_flow_list_still_emits_advisory() {
+        let md = "---\ntags: [universal]\napplies_when:\n  tools: [Bash,\n  bash_command_starts_with: [git]\n---\n\n# Hello\nBody long enough for a chunk.\n";
+        let (_, malformed) = parse_frontmatter_applies_when(md, "p.md");
+        assert!(
+            malformed.iter().any(|m| m.key == "applies_when.tools"),
+            "got: {malformed:?}"
+        );
+    }
+
+    #[test]
+    fn applies_when_unclosed_flow_list_does_not_join_sibling_key() {
+        let md = "---\ntags: [universal]\napplies_when:\n  tools: [Bash,\n    bash_command_starts_with: [git]\n---\n\n# Hello\nBody long enough for a chunk.\n";
+        let (_, malformed) = parse_frontmatter_applies_when(md, "p.md");
+        assert!(
+            malformed
+                .iter()
+                .any(|m| m.key == "applies_when.tools" && m.reason.contains("closing ']'")),
+            "got: {malformed:?}"
+        );
+    }
+
+    #[test]
     fn applies_when_unicode_value_parses() {
         let md = "\
 ---
@@ -2104,6 +2286,29 @@ Body text long enough to chunk through heading mode.
             vec!["javascript".to_string(), "typescript".to_string()]
         );
         assert!(malformed.is_empty());
+    }
+
+    #[test]
+    fn parse_language_flow_list_across_lines() {
+        let md = "---\nlanguage: [javascript,\n  typescript]\n---\n# x\n";
+        let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
+        assert_eq!(langs, vec!["javascript", "typescript"]);
+        assert!(malformed.is_empty());
+    }
+
+    #[test]
+    fn parse_language_flow_list_trailing_comma_and_bracket_on_next_line() {
+        let md = "---\nlanguage:\n  [\n    rust,\n    \"Golang\",\n  ]\ntags: [a]\n---\n# x\n";
+        let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
+        assert_eq!(langs, vec!["rust", "golang"]);
+        assert!(malformed.is_empty());
+    }
+
+    #[test]
+    fn parse_language_unclosed_flow_list_does_not_swallow_later_keys() {
+        let md = "---\nlanguage: [rust, go\ntitle: x\nrelated: [y]\n---\n# x\n";
+        let (langs, _) = parse_frontmatter_language_list(md, "p.md");
+        assert!(langs.is_empty(), "got: {langs:?}");
     }
 
     #[test]
