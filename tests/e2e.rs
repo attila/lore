@@ -1415,6 +1415,53 @@ fn ingest_file_names_ingest_force_when_a_probe_mismatch_is_recorded() {
 }
 
 #[test]
+fn an_index_of_the_previous_schema_is_refused_until_ingest_force_rebuilds_it() {
+    use predicates::prelude::*;
+
+    let tmp = tempdir().unwrap();
+    let knowledge_dir = tmp.path().join("knowledge");
+    fs::create_dir_all(&knowledge_dir).unwrap();
+    seed_patterns(&knowledge_dir);
+    git_init(&knowledge_dir);
+    commit_all(&knowledge_dir);
+    let (url, _) = serve_fake_ollama();
+    let mut config = Config::default_with(
+        knowledge_dir.clone(),
+        tmp.path().join("knowledge.db"),
+        "nomic-embed-text",
+    );
+    config.ollama.as_mut().unwrap().host = url;
+    let config_path = tmp.path().join("lore.toml");
+    config.save(&config_path).unwrap();
+    let config_arg = config_path.to_str().unwrap();
+    {
+        let db = KnowledgeDB::open(&config.database).unwrap();
+        db.init().unwrap();
+        let (result, _) = ingest_logged(&db, &FakeEmbedder::new(), &knowledge_dir);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+    }
+    rusqlite::Connection::open(&config.database)
+        .unwrap()
+        .pragma_update(None, "user_version", 4)
+        .unwrap();
+
+    lore()
+        .args(["search", "--config", config_arg, "error propagation"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("lore ingest --force"));
+    assert!(KnowledgeDB::open(&config.database).is_err());
+
+    lore()
+        .args(["ingest", "--force", "--config", config_arg])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Errors:").not());
+    let db = KnowledgeDB::open(&config.database).unwrap();
+    assert_eq!(db.search_fts("anyhow", 10).unwrap().len(), 1);
+}
+
+#[test]
 fn ingest_force_rebuilds_an_index_of_another_model_with_the_configured_one() {
     use predicates::prelude::*;
 

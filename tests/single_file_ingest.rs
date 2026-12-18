@@ -662,3 +662,50 @@ fn ingest_universal_tag_removal_via_single_file_ingest() {
         "DB should reflect the untagging"
     );
 }
+
+/// The title column of the keyword index holds the file's title for every
+/// chunk. A section heading shared by two files must not match `title:`,
+/// whichever order ingest writes the pattern row and the chunk rows in.
+#[test]
+fn shared_section_heading_never_matches_the_title_column_after_single_file_ingest() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    for (name, title) in [("alpha.md", "Alpha Guide"), ("beta.md", "Beta Guide")] {
+        fs::write(
+            dir.join(name),
+            format!(
+                "# {title}\n\n## Trigger\n\n{title} trigger text that is long enough for chunking.\n\n\
+                 ## Counter-cases\n\n{title} counter text that is long enough for chunking.\n"
+            ),
+        )
+        .unwrap();
+    }
+    let db_path = dir.join("tmp.db");
+    let db = KnowledgeDB::open(&db_path).unwrap();
+    db.init().unwrap();
+    db.ensure_vector_table(768).unwrap();
+    for name in ["alpha.md", "beta.md"] {
+        let result = single_file_ingest(&db, dir, name, false);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+    }
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let sources = |query: &str| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT source_file FROM patterns_fts \
+                 WHERE patterns_fts MATCH ?1 ORDER BY source_file",
+            )
+            .unwrap();
+        stmt.query_map([query], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+
+    assert!(sources("title:Trigger").is_empty());
+    assert!(sources("title:\"Counter-cases\"").is_empty());
+    assert_eq!(sources("title:Alpha"), ["alpha.md"]);
+    assert_eq!(sources("title:Beta"), ["beta.md"]);
+    assert_eq!(sources("Trigger"), ["alpha.md", "beta.md"]);
+}

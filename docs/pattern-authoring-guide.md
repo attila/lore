@@ -511,18 +511,20 @@ It does not, on its own, push the pattern up the ranking.
 Once a pattern is eligible, lore decides which patterns are most relevant by where the query words
 land:
 
-- Words in a _heading_ carry the most weight (e.g. `## Rust error handling`)
+- Words in the file's _title_ (its first `#` heading, else the file name) carry the most weight
+  (e.g. `# Rust error handling`)
 - Words in _tags_ carry the next-most weight (e.g. `tags: [rust, errors]`)
-- Words in the _body_ carry the least
+- Words in the _body_, section headings included, carry the least
 
-So a pattern with `language: rust` and a generic heading like "Use anyhow for application errors"
-surfaces on every Rust tool call. It might still rank below an undeclared pattern whose heading
-reads `## Rust error handling` for the same query.
+So a pattern with `language: rust` and a generic title like "Use anyhow for application errors"
+surfaces on every Rust tool call. It might still rank below an undeclared pattern whose title reads
+`# Rust error handling` for the same query.
 
-**Practical advice.** Treat the declaration and the heading/tags as separate levers:
+**Practical advice.** Treat the declaration and the title/tags as separate levers:
 
 1. Declare `language:` so lore always considers the pattern for that language.
-2. Name the language in your heading too: the strongest ranking lever.
+2. Name the language in the file's title too: the strongest ranking lever. A `##` section heading
+   does not count as the title.
 3. Use the language as a tag: second-strongest.
 4. Body mentions are the weakest signal; do not rely on them alone.
 

@@ -48,6 +48,10 @@ Use when:
 User UX: **no message at migration time**. The ALTER TABLE runs at binary startup, takes
 milliseconds, prints nothing. Subsequent commands continue normally.
 
+The current code has no in-place upgrade: the v2→v3 and v3→v4 upgrades were removed when v5 made
+every older store hard-bail, so the examples below are history and a new additive bump adds its own
+path.
+
 Example: v2→v3 added `applies_when_json TEXT NULL` to `chunks` and `patterns`. Old rows with NULL
 behave as "no predicate" in the predicate evaluator — graceful fallback. New patterns can declare
 predicates; old patterns are unaffected until re-ingested.
@@ -144,7 +148,7 @@ behaviour can't tolerate NULL.
 
 Every schema bump must satisfy (formalised from
 `docs/solutions/best-practices/compatibility-check-advisory-must-verify-remedy-is-reachable-2026-04-21.md`
-and the v2→v3 / v3→v4 implementations):
+and the historic v1→v2, v2→v3 and v3→v4 implementations):
 
 1. **Shared DDL constants.** `CHUNKS_DDL`, `PATTERNS_DDL`, `PATTERNS_FTS_DDL` (or equivalents) are
    single-source-of-truth `const`s used by both `init` and `clear_all`. Adding a column to a DDL
@@ -154,10 +158,13 @@ and the v2→v3 / v3→v4 implementations):
    doesn't block the remedy itself.
 4. **`should_skip_schema_probe(force, file)` helper** with truth-table unit tests — the four-cell
    matrix (force × file presence) must produce the correct skip/no-skip decision.
-5. **Idempotency for in-place additive bumps:** use `column_exists()` guards around each
-   `ALTER TABLE` so re-running migration on an already-migrated DB is a no-op.
-6. **Atomic migration:** wrap the in-place additive `ALTER TABLE` statements in `BEGIN IMMEDIATE` /
-   `COMMIT` so partial states aren't observable. Bump `PRAGMA user_version` in the same transaction.
+5. **Idempotency for in-place additive bumps:** the current code has no in-place upgrade path; every
+   older populated store hard-bails. A future additive bump that reintroduces one guards each
+   `ALTER TABLE` (for example with a column-exists check) so re-running it on an already-migrated DB
+   is a no-op.
+6. **Atomic migration:** a future in-place additive bump wraps its `ALTER TABLE` statements in
+   `BEGIN IMMEDIATE` / `COMMIT` so partial states aren't observable, and bumps `PRAGMA user_version`
+   in the same transaction.
 7. **Remedy-completion integration test** for hard-bail bumps: use `Command::cargo_bin("lore")`
    against a raw-SQL old-schema fixture; assert the probe fires with the expected advisory, run
    `lore ingest --force`, assert the probe accepts the new state. Grep the test suite for the exact
@@ -189,8 +196,8 @@ Every schema bump produces:
 Every schema bump must include:
 
 - Fresh-init test: a new DB initialises directly at the new version.
-- Hand-built old-schema fixture test for each prior version that still migrates (not the hard-bail
-  path's pre-v1 default).
+- Hand-built old-schema fixture test for each prior version that still migrates in place (none at
+  present: every older populated store hard-bails).
 - For in-place additive: confirm existing rows continue working with NULL on the new column.
 - For hard-bail: the remedy-completion integration test described in the code-structure contract.
 - Regression sweep: full `cargo test` passes with no existing test broken.
@@ -199,12 +206,13 @@ Every schema bump must include:
 
 For reference and worked-example value:
 
-| From | To | Type            | Column / Change                                                | Fallback / Remedy                                                               |
-| ---- | -- | --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| v0   | v1 | Initial         | Initial schema                                                 | n/a                                                                             |
-| v1   | v2 | Hard-bail       | `is_universal INTEGER NOT NULL DEFAULT 0` on chunks / patterns | New binary required field populated; no graceful NULL state; `--force` required |
-| v2   | v3 | Silent additive | `applies_when_json TEXT NULL` on chunks / patterns             | Predicate evaluator treats NULL as "no predicate" → graceful                    |
-| v3   | v4 | Silent additive | `language_json TEXT NULL` on chunks / patterns                 | Retrieval falls back to FTS-coincidence per slice R10 when NULL → graceful      |
+| From | To | Type            | Column / Change                                                | Fallback / Remedy                                                                        |
+| ---- | -- | --------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| v0   | v1 | Initial         | Initial schema                                                 | n/a                                                                                      |
+| v1   | v2 | Hard-bail       | `is_universal INTEGER NOT NULL DEFAULT 0` on chunks / patterns | New binary required field populated; no graceful NULL state; `--force` required          |
+| v2   | v3 | Silent additive | `applies_when_json TEXT NULL` on chunks / patterns             | Predicate evaluator treats NULL as "no predicate" → graceful                             |
+| v3   | v4 | Silent additive | `language_json TEXT NULL` on chunks / patterns                 | Retrieval falls back to FTS-coincidence per slice R10 when NULL → graceful               |
+| v4   | v5 | Hard-bail       | `patterns_fts` title holds the file title for every chunk      | Old rows index section headings as titles; `--force` required; v2 and v3 stores bail too |
 
 ## When to revisit this doc
 
