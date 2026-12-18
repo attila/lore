@@ -36,14 +36,6 @@
       reason, forcing Claude to retry with conventions visible. Requires solid deduplication to
       avoid infinite loops (see
       `docs/solutions/logic-errors/session-dedup-lifecycle-and-deny-first-touch-2026-04-02.md`)
-- [ ] Predicated-universal deduplication behaviour: revisit `src/hook.rs`'s
-      `r.is_universal || !seen.contains(&r.id)` filter in `dedup_filter_and_record` once Track 2
-      observability data is in. Track 1B kept the bypass for predicated universals by design, as a
-      Key Technical Decision (intent: re-inject on every matching call), but ~45 KB/session of
-      repeated injection for `agents/unattended-work.md` has been flagged as a real cost. One-line
-      override: `(r.is_universal && r.applies_when_json.is_none()) || !seen.contains(&r.id)`.
-      Deferred until observability data quantifies whether per-call reminders change agent
-      behaviour.
 - [ ] Code content analysis for query enrichment: extract meaningful terms from `content` /
       `new_string` fields in Edit/Write tool input to improve search relevance
 - [ ] Plugin marketplace distribution (Claude Code marketplace or self-hosted)
@@ -237,3 +229,8 @@
       Un-predicated universals are unaffected. Carries a small first-tool-call delay for predicated
       patterns. Origin is the post-Track-1 dogfood retrospective captured in
       `docs/solutions/workflow-issues/dogfood-reframes-workstream-2026-05-08.md`.
+- [x] Predicated-universal deduplication: a universal pattern carrying an `applies_when` predicate
+      now injects once per session, and again after compaction, instead of on every matching tool
+      call. Un-predicated universals still re-inject on every relevant call. The per-session record
+      is also keyed by store, so two stores used in one session no longer suppress each other's
+      chunks.

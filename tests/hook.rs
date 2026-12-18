@@ -909,6 +909,61 @@ fn hook_pretooluse_all_results_deduped_no_output() {
     let _ = std::fs::remove_file(dedup_path);
 }
 
+#[test]
+fn hook_pretooluse_same_chunk_injects_under_each_database_in_one_session() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    seed_patterns(dir);
+
+    let embedder = FakeEmbedder::new();
+    let mut configs = Vec::new();
+    for name in ["a", "b"] {
+        let db_path = dir.join(format!("{name}.db"));
+        let db = KnowledgeDB::open(&db_path).unwrap();
+        db.init().unwrap();
+        db.ensure_vector_table(embedder.dimensions()).unwrap();
+        ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
+        let written = write_config(dir, &db_path);
+        let renamed = dir.join(format!("lore-{name}.toml"));
+        fs::rename(written, &renamed).unwrap();
+        configs.push(renamed);
+    }
+
+    let session_id = format!("two-stores-test-{}", std::process::id());
+    let run = |config: &Path, event: serde_json::Value| -> String {
+        let out = Command::cargo_bin("lore")
+            .unwrap()
+            .args(["hook", "--config", config.to_str().unwrap()])
+            .write_stdin(serde_json::to_string(&event).unwrap())
+            .assert()
+            .success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+
+    run(
+        &configs[0],
+        serde_json::json!({ "hook_event_name": "SessionStart", "session_id": session_id }),
+    );
+    let edit = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": session_id,
+        "tool_name": "Edit",
+        "tool_input": { "file_path": "src/error_handling.rs" }
+    });
+
+    let first_a = run(&configs[0], edit.clone());
+    assert!(!first_a.is_empty(), "first database must inject");
+    let first_b = run(&configs[1], edit.clone());
+    assert_eq!(
+        first_a, first_b,
+        "the same chunk must inject under the second database"
+    );
+    assert!(run(&configs[0], edit.clone()).is_empty());
+    assert!(run(&configs[1], edit).is_empty());
+
+    let _ = fs::remove_file(lore::hook::dedup_file_path(&session_id));
+}
+
 // ---------------------------------------------------------------------------
 // Universal patterns: SessionStart pinned-conventions section
 // ---------------------------------------------------------------------------

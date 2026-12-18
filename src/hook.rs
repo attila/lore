@@ -337,9 +337,12 @@ fn handle_pre_tool_use(
                 && path.exists()
             {
                 let pre_count = after_predicate.len();
-                match dedup_filter_and_record(path, &after_predicate) {
+                match dedup_filter_and_record(path, &store_id(config), &after_predicate) {
                     Ok(filtered) => {
-                        let kept_universal = filtered.iter().filter(|r| r.is_universal).count();
+                        let kept_universal = filtered
+                            .iter()
+                            .filter(|r| r.is_universal && r.applies_when_json.is_none())
+                            .count();
                         lore_debug!(
                             "dedup: {} before -> {} after ({} universal kept by read-bypass) ({})",
                             pre_count,
@@ -1056,7 +1059,17 @@ pub fn dedup_file_path(session_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("lore-session-{hash:016x}"))
 }
 
-/// Read chunk IDs from the dedup file. Returns an empty set on any error
+/// Identify the store a hook call searches: a hash of the canonical database
+/// path, falling back to the configured path when it cannot be resolved.
+fn store_id(config: &Config) -> String {
+    let db = std::fs::canonicalize(&config.database).unwrap_or_else(|_| config.database.clone());
+    format!(
+        "{:016x}",
+        crate::hash::fnv1a(db.to_string_lossy().as_bytes())
+    )
+}
+
+/// Read record lines from the dedup file. Returns an empty set on any error
 /// (missing file, permission denied, etc.).
 pub fn read_dedup(path: &Path) -> HashSet<String> {
     std::fs::read_to_string(path)
@@ -1070,7 +1083,7 @@ pub fn read_dedup(path: &Path) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Append chunk IDs to the dedup file (one per line).
+/// Append record lines to the dedup file (one per line).
 pub fn write_dedup(path: &Path, ids: &[&str]) -> anyhow::Result<()> {
     use std::io::Write as _;
     let mut file = std::fs::OpenOptions::new()
@@ -1104,14 +1117,19 @@ pub fn reset_dedup(path: &Path) -> anyhow::Result<()> {
 /// Takes results by reference so the caller retains ownership and can fall
 /// back to the unfiltered set on error.
 ///
-/// Universal-tagged chunks bypass the read-side `seen.contains` check so
-/// they re-inject on every relevant tool call regardless of dedup state.
-/// They are still recorded on the write side — the dedup file remains a
-/// faithful "what was injected this session" log, and the read-side
-/// exemption is the defensive choice per
+/// Universal-tagged chunks without an `applies_when` predicate bypass the
+/// read-side `seen.contains` check so they re-inject on every relevant tool
+/// call regardless of dedup state. Predicated universals inject once per
+/// session. Every injected chunk is recorded on the write side — the dedup
+/// file remains a faithful "what was injected this session" log, and the
+/// read-side exemption is the defensive choice per
 /// `docs/solutions/logic-errors/session-dedup-lifecycle-and-deny-first-touch-2026-04-02.md`.
+///
+/// Entries are `<store>\t<chunk id>` lines; only lines carrying `store` count
+/// as seen.
 fn dedup_filter_and_record(
     path: &Path,
+    store: &str,
     results: &[SearchResult],
 ) -> anyhow::Result<Vec<SearchResult>> {
     use std::io::Write as _;
@@ -1126,17 +1144,18 @@ fn dedup_filter_and_record(
     // Read seen chunk IDs.
     let mut contents = String::new();
     guard.read_to_string(&mut contents)?;
-    let seen: HashSet<String> = contents
+    let seen: HashSet<&str> = contents
         .lines()
-        .filter(|l| !l.is_empty())
-        .map(String::from)
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(s, _)| *s == store)
+        .map(|(_, id)| id)
         .collect();
 
-    // Filter out already-injected chunks. Universal chunks bypass the
-    // `seen.contains` check entirely.
     let filtered: Vec<SearchResult> = results
         .iter()
-        .filter(|r| r.is_universal || !seen.contains(&r.id))
+        .filter(|r| {
+            (r.is_universal && r.applies_when_json.is_none()) || !seen.contains(r.id.as_str())
+        })
         .cloned()
         .collect();
 
@@ -1144,7 +1163,7 @@ fn dedup_filter_and_record(
     // chunks are recorded too — the dedup file is the canonical injection
     // log and must reflect every chunk we surfaced this session.
     for r in &filtered {
-        writeln!(&mut *guard, "{}", r.id)?;
+        writeln!(&mut *guard, "{store}\t{}", r.id)?;
     }
 
     Ok(filtered)
@@ -1811,6 +1830,84 @@ mod tests {
             tool_response: None,
         };
         assert!(skip_agent(&input));
+    }
+
+    // -- dedup predicate bypass and store keying -----------------------------
+
+    fn dedup_ids(path: &Path, store: &str, chunks: &[SearchResult]) -> Vec<String> {
+        dedup_filter_and_record(path, store, chunks)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    }
+
+    #[test]
+    fn dedup_predicated_universal_injects_once_until_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dedup");
+        reset_dedup(&path).unwrap();
+        let chunks = [make_universal_chunk(
+            "p1",
+            "p.md",
+            Some(r#"{"tools":["Bash"]}"#),
+        )];
+        assert_eq!(dedup_ids(&path, "s", &chunks), ["p1"]);
+        assert!(dedup_ids(&path, "s", &chunks).is_empty());
+        reset_dedup(&path).unwrap();
+        assert_eq!(dedup_ids(&path, "s", &chunks), ["p1"]);
+    }
+
+    #[test]
+    fn dedup_unpredicated_universal_injects_every_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dedup");
+        reset_dedup(&path).unwrap();
+        let chunks = [make_universal_chunk("u1", "u.md", None)];
+        assert_eq!(dedup_ids(&path, "s", &chunks), ["u1"]);
+        assert_eq!(dedup_ids(&path, "s", &chunks), ["u1"]);
+    }
+
+    #[test]
+    fn dedup_same_chunk_id_injects_once_per_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dedup");
+        reset_dedup(&path).unwrap();
+        let chunks = [make_non_universal_chunk("c1", "c.md")];
+        assert_eq!(dedup_ids(&path, "store-a", &chunks), ["c1"]);
+        assert_eq!(dedup_ids(&path, "store-b", &chunks), ["c1"]);
+        assert!(dedup_ids(&path, "store-a", &chunks).is_empty());
+        assert!(dedup_ids(&path, "store-b", &chunks).is_empty());
+    }
+
+    #[test]
+    fn dedup_ignores_lines_without_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dedup");
+        std::fs::write(&path, "c1\n").unwrap();
+        let chunks = [make_non_universal_chunk("c1", "c.md")];
+        assert_eq!(dedup_ids(&path, "s", &chunks), ["c1"]);
+    }
+
+    #[test]
+    fn store_id_differs_per_database_and_matches_one_database_reached_two_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.db");
+        let b = dir.path().join("b.db");
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        let config = |db: PathBuf| Config::default_with(PathBuf::from("docs"), db, "m");
+
+        assert_ne!(store_id(&config(a.clone())), store_id(&config(b.clone())));
+
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let dotted = sub.join("..").join("a.db");
+        assert_eq!(store_id(&config(a.clone())), store_id(&config(dotted)));
+
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        assert_eq!(store_id(&config(a)), store_id(&config(link)));
     }
 
     // -- apply_predicate_filter ----------------------------------------------
@@ -2545,7 +2642,7 @@ mod tests {
         let path = dir.path().join("dedup");
 
         // Seed the dedup file with one existing ID.
-        write_dedup(&path, &["c1"]).unwrap();
+        write_dedup(&path, &["s\tc1"]).unwrap();
 
         let results = vec![
             make_search_result("c1"),
@@ -2553,15 +2650,15 @@ mod tests {
             make_search_result("c3"),
         ];
 
-        let filtered = dedup_filter_and_record(&path, &results).unwrap();
+        let filtered = dedup_filter_and_record(&path, "s", &results).unwrap();
         assert_eq!(filtered.len(), 2, "c1 should be filtered out");
         assert!(filtered.iter().all(|r| r.id != "c1"));
 
         // Verify that c2 and c3 were recorded.
         let seen = read_dedup(&path);
-        assert!(seen.contains("c1"));
-        assert!(seen.contains("c2"));
-        assert!(seen.contains("c3"));
+        assert!(seen.contains("s\tc1"));
+        assert!(seen.contains("s\tc2"));
+        assert!(seen.contains("s\tc3"));
     }
 
     #[test]
@@ -2574,20 +2671,20 @@ mod tests {
 
         // First invocation records c1.
         let r1 = vec![make_search_result("c1")];
-        let filtered1 = dedup_filter_and_record(&path, &r1).unwrap();
+        let filtered1 = dedup_filter_and_record(&path, "s", &r1).unwrap();
         assert_eq!(filtered1.len(), 1);
 
         // Second invocation should filter c1, keep c2.
         let r2 = vec![make_search_result("c1"), make_search_result("c2")];
-        let filtered2 = dedup_filter_and_record(&path, &r2).unwrap();
+        let filtered2 = dedup_filter_and_record(&path, "s", &r2).unwrap();
         assert_eq!(filtered2.len(), 1);
         assert_eq!(filtered2[0].id, "c2");
 
         // Both should now be recorded.
         let seen = read_dedup(&path);
         assert_eq!(seen.len(), 2);
-        assert!(seen.contains("c1"));
-        assert!(seen.contains("c2"));
+        assert!(seen.contains("s\tc1"));
+        assert!(seen.contains("s\tc2"));
     }
 
     #[test]
@@ -2600,7 +2697,7 @@ mod tests {
 
         // After reset, filter_and_record should see no prior IDs.
         let results = vec![make_search_result("c1")];
-        let filtered = dedup_filter_and_record(&path, &results).unwrap();
+        let filtered = dedup_filter_and_record(&path, "s", &results).unwrap();
         assert_eq!(filtered.len(), 1, "c1 should pass after reset");
     }
 
