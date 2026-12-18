@@ -232,5 +232,4 @@
 - [x] Predicated-universal deduplication: a universal pattern carrying an `applies_when` predicate
       now injects once per session, and again after compaction, instead of on every matching tool
       call. Un-predicated universals still re-inject on every relevant call. The per-session record
-      is also keyed by store, so two stores used in one session no longer suppress each other's
-      chunks.
+      is also keyed by store, so two stores used in one session do not suppress each other's chunks.
