@@ -11,20 +11,22 @@
 //!   (with optional `-u USER`, short flags `-E`/`-H`), repeats over any
 //!   number of `env` wrappers (each with `-i`, `-u VAR`, and `KEY=VAL`
 //!   assignments), then optionally unwraps a `bash -c "..."` /
-//!   `sh -c '...'` quoted command before checking the first non-wrapper
-//!   token against the allowlist.
+//!   `sh -c '...'` quoted command (to a bounded depth) before checking the first non-wrapper
+//!   token against the allowlist. The command is first split into simple
+//!   commands on `&&`, `||`, `;`, `|` and `|&` outside quotes; any one matching
+//!   is enough, and a `bash -c` body is matched the same way.
 //!
 //! The matcher operates on the raw command string — never through
 //! `clean_terms` / `split_into_words` / FTS-cleaning — so short commands
 //! like `gh` survive the 3-char filter. See
 //! `docs/solutions/logic-errors/common-tool-commands-produce-zero-queryable-terms-2026-04-05.md`.
 //!
-//! Unimplemented variants (Track 1 documented limitations): nested-quote
-//! / escaped-quote handling inside `bash -c` (e.g.
+//! Unimplemented variants (documented limitations): nested-quote /
+//! escaped-quote handling inside `bash -c` (e.g.
 //! `bash -c "echo \"git status\""`), quoted KEY=VAL with internal spaces,
-//! and recursive wrapper-stripping inside the `bash -c` quoted body
-//! (`bash -c "sudo git status"` does not unwrap the inner `sudo`). Both
-//! are unusual in practice; the matcher returns `false` for them.
+//! and command boundaries other than `&&`, `||`, `;`, `|` and `|&`
+//! (newlines, `&`, command substitution). Shell comments and heredoc
+//! bodies are not recognised, so a separator inside one splits the command.
 
 use crate::chunking::AppliesWhen;
 use crate::engine::call_context::CallContext;
@@ -85,9 +87,9 @@ fn bash_prefix_match(allowlist: &[String], ctx: &CallContext) -> bool {
     command_matches_with_wrappers(command, allowlist)
 }
 
-/// Walks past at most one `sudo`, any number of nested `env` wrappers,
-/// and one optional `bash -c "..."` / `sh -c '...'` quoted-command
-/// wrapper in `command`, returning `true` if the resulting effective
+/// Walks past at most one `sudo` and any number of nested `env` wrappers
+/// per simple command, and unwraps `bash -c "..."` / `sh -c '...'` bodies
+/// up to eight levels deep, returning `true` if an effective
 /// command head equals one of the allowlisted strings.
 ///
 /// **Leading whitespace.** The command is implicitly trimmed because
@@ -116,43 +118,111 @@ fn bash_prefix_match(allowlist: &[String], ctx: &CallContext) -> bool {
 ///
 /// **`bash -c "..."` / `sh -c '...'` wrapper.** When the next token is
 /// `bash` or `sh` followed by `-c` followed by a quoted string, extract
-/// the first whitespace-delimited token from inside the quoted string
-/// and use that as the effective command head. Both `"..."` and `'...'`
-/// quote forms are accepted. If the `-c` argument is unquoted, the
-/// remainder of the original command is treated as the body and the
-/// first whitespace-delimited token is used. Empty or whitespace-only
-/// quoted bodies fail.
+/// the string and match it as a command of its own. Both `"..."` and
+/// `'...'` quote forms are accepted. If the `-c` argument is unquoted,
+/// the remainder of the simple command is the body. Empty or
+/// whitespace-only bodies fail.
+///
+/// **Compound commands.** The command is first split into simple commands
+/// on `&&`, `||`, `;` and `|` outside single quotes, double quotes and
+/// backslash escapes; the call matches when any simple command matches. The
+/// body of a `bash -c` / `sh -c` wrapper is matched the same way, so
+/// wrappers and separators inside it are handled. Leading `(` on a simple
+/// command and a standalone leading `{` are skipped, so grouped commands
+/// match; command substitution is not entered. `|&` counts as `|`.
+///
+/// **Depth.** Bodies nested more than eight `bash -c` levels
+/// deep do not match.
 ///
 /// Operates on the raw command string. Empty command, command consisting
 /// only of wrappers (no following token), and empty allowlist all return
 /// `false`.
 ///
-/// **Documented limitations** (Track 1): nested-quote / escaped-quote
-/// handling inside `bash -c` (e.g. `bash -c "echo \"git status\""`),
-/// quoted `KEY=VAL` with internal spaces, and recursive wrapper-stripping
-/// inside the `bash -c` quoted body (the body's first token is taken
-/// verbatim — `bash -c "sudo git status"` resolves to `sudo`, not `git`).
+/// **Documented limitations**: nested-quote / escaped-quote handling inside
+/// `bash -c` (e.g. `bash -c "echo \"git status\""`), quoted `KEY=VAL` with
+/// internal spaces, and command boundaries other than the separators above.
 pub fn command_matches_with_wrappers(command: &str, allowlist: &[String]) -> bool {
     if allowlist.is_empty() {
         return false;
     }
-    let Some(effective) = effective_command_head(command) else {
-        return false;
-    };
-    allowlist.iter().any(|allowed| allowed == &effective)
+    matches_at_depth(command, allowlist, 0)
 }
 
-/// Walks the wrapper sequence and returns the first non-wrapper token, or
-/// `None` if the command is exhausted before producing one or the
-/// `bash -c` body is empty / whitespace-only. Returns owned `String`
-/// because the `bash -c` branch may slice the body of the original
-/// command and produce a fresh substring.
-fn effective_command_head(command: &str) -> Option<String> {
-    // Use match_indices so we keep byte offsets into the original string;
-    // the bash -c handler needs to slice the unquoted-then-requoted body
-    // out of the original command.
+/// Deepest `bash -c` / `sh -c` nesting that still matches.
+const MAX_SCRIPT_DEPTH: usize = 8;
+
+fn matches_at_depth(command: &str, allowlist: &[String], depth: usize) -> bool {
+    split_simple_commands(command)
+        .into_iter()
+        .any(|simple| match effective_command_head(simple) {
+            Some(Head::Token(token)) => allowlist.iter().any(|allowed| allowed == &token),
+            Some(Head::Script(body)) => {
+                depth < MAX_SCRIPT_DEPTH && matches_at_depth(body, allowlist, depth + 1)
+            }
+            None => false,
+        })
+}
+
+/// Splits `command` on `&&`, `||`, `;`, `|` and `|&` outside quotes and
+/// backslash escapes, dropping empty segments. A lone `&` does not split.
+fn split_simple_commands(command: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut chars = command.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(q), _) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '|') => {
+                segments.push(&command[start..i]);
+                start = i + 1;
+                if c == '|' && matches!(chars.peek(), Some((_, '&'))) {
+                    chars.next();
+                    start += 1;
+                }
+            }
+            (None, '&') if matches!(chars.peek(), Some((_, '&'))) => {
+                chars.next();
+                segments.push(&command[start..i]);
+                start = i + 2;
+            }
+            _ => {}
+        }
+    }
+    segments.push(&command[start..]);
+    segments.retain(|segment| !segment.trim().is_empty());
+    segments
+}
+
+/// What a simple command resolves to once wrappers are walked.
+enum Head<'a> {
+    /// The first non-wrapper token.
+    Token(String),
+    /// The script passed to `bash -c` / `sh -c`.
+    Script(&'a str),
+}
+
+/// Walks the wrapper sequence and returns the first non-wrapper token, the
+/// `bash -c` script, or `None` if the command is exhausted before producing
+/// one or the `bash -c` body is empty / whitespace-only.
+fn effective_command_head(command: &str) -> Option<Head<'_>> {
     let mut tokens = command.split_whitespace().peekable();
     let mut current = tokens.next()?;
+    // Grouping: `(` glued to the first token, or a standalone `{`.
+    loop {
+        current = current.trim_start_matches('(');
+        if current.is_empty() || current == "{" {
+            current = tokens.next()?;
+        } else {
+            break;
+        }
+    }
 
     // Sudo wrapper — at most one outer scope.
     if current == "sudo" {
@@ -164,16 +234,16 @@ fn effective_command_head(command: &str) -> Option<String> {
         current = consume_env_args(&mut tokens)?;
     }
 
-    // bash -c "..." / sh -c '...' — at most one wrapper. Scan the raw
+    // bash -c "..." / sh -c '...' — Scan the raw
     // string for the standalone `-c` token to recover the substring
     // after it without losing quote boundaries (split_whitespace would
     // shred `"git status"` into two tokens).
     if (current == "bash" || current == "sh") && tokens.peek() == Some(&"-c") {
         let body = bash_c_body(command)?;
-        return first_token_of_quoted_body(body);
+        return quoted_body_script(body).map(Head::Script);
     }
 
-    Some(current.to_string())
+    Some(Head::Token(current.to_string()))
 }
 
 /// Returns the substring of `command` that follows the `-c` argument of
@@ -206,15 +276,13 @@ fn bash_c_body(command: &str) -> Option<&str> {
 }
 
 /// Given the body of a `bash -c` invocation (everything after `-c`),
-/// returns the first whitespace-delimited token of the underlying
-/// command. Handles both single- and double-quoted forms; an unquoted
-/// body falls back to plain whitespace tokenisation.
+/// returns the script text. Handles both single- and double-quoted forms;
+/// an unquoted body is returned whole.
 ///
-/// Empty and whitespace-only quoted bodies return `None`. Nested-quote
-/// and escaped-quote handling is out of scope (Track 1 documented
-/// limitation): the first occurrence of the matching outer quote ends
-/// the body.
-fn first_token_of_quoted_body(body: &str) -> Option<String> {
+/// Empty and whitespace-only bodies return `None`. Nested-quote and
+/// escaped-quote handling is out of scope: the first occurrence of the
+/// matching outer quote ends the body.
+fn quoted_body_script(body: &str) -> Option<&str> {
     let body = body.trim_start();
     let first = body.chars().next()?;
     let inner = if first == '"' || first == '\'' {
@@ -224,7 +292,7 @@ fn first_token_of_quoted_body(body: &str) -> Option<String> {
     } else {
         body
     };
-    inner.split_whitespace().next().map(str::to_string)
+    (!inner.trim().is_empty()).then_some(inner)
 }
 
 /// Walks past sudo's flag arguments, returning the first non-flag token.
@@ -606,14 +674,11 @@ mod tests {
         assert!(!evaluate_applies_when(&predicate, &ctx));
     }
 
-    /// `bash -c` body's first token is taken verbatim — wrapper-stripping
-    /// inside the quoted body is a documented limitation. The body's
-    /// first token is `sudo`, which does not match the allowlist.
     #[test]
-    fn limitation_bash_dash_c_inner_sudo_not_unwrapped() {
+    fn bash_dash_c_inner_sudo_unwrapped() {
         let predicate = aw(None, Some(&["git"]));
         let ctx = ctx_bash("bash -c \"sudo git status\"");
-        assert!(!evaluate_applies_when(&predicate, &ctx));
+        assert!(evaluate_applies_when(&predicate, &ctx));
     }
 
     /// Escaped-quote / nested-quote handling inside `bash -c` is out of
@@ -714,6 +779,106 @@ mod tests {
         let allowlist = vec!["git".to_string()];
         assert!(!command_matches_with_wrappers("Git status", &allowlist));
         assert!(!command_matches_with_wrappers("GIT status", &allowlist));
+    }
+
+    fn fires(command: &str, head: &str) -> bool {
+        command_matches_with_wrappers(command, &[head.to_string()])
+    }
+
+    #[test]
+    fn compound_and_chain_matches_later_command() {
+        assert!(fires("cd x && gh pr create", "gh"));
+        assert!(fires("dprint fmt a && git commit -m b", "git"));
+    }
+
+    #[test]
+    fn compound_pipe_semicolon_and_or_match() {
+        assert!(fires("ls | git hash-object --stdin", "git"));
+        assert!(fires("a; git status", "git"));
+        assert!(fires("false || git fetch", "git"));
+    }
+
+    #[test]
+    fn compound_separators_inside_quotes_do_not_split() {
+        assert!(!fires("echo \"a && git x\"", "git"));
+        assert!(!fires("echo 'x; gh'", "gh"));
+        assert!(!fires("echo \"a | git x\"", "git"));
+    }
+
+    #[test]
+    fn compound_escaped_separator_does_not_split() {
+        assert!(!fires("echo a \\; git x", "git"));
+        assert!(!fires("echo \"a \\\" ; git x\"", "git"));
+    }
+
+    #[test]
+    fn compound_single_quote_ignores_backslash() {
+        assert!(fires("echo 'a\\' && git x", "git"));
+    }
+
+    #[test]
+    fn compound_wrappers_apply_to_each_simple_command() {
+        assert!(fires("cd x && sudo env A=1 git push", "git"));
+        assert!(fires("sudo env A=1 git push", "git"));
+    }
+
+    #[test]
+    fn compound_inside_bash_dash_c_body() {
+        assert!(fires("bash -c 'cd x && git status'", "git"));
+        assert!(fires("sh -c \"cd x; gh pr list\"", "gh"));
+        assert!(fires("cd x && bash -c 'ls | git status'", "git"));
+        assert!(!fires("bash -c 'echo \"a && git x\"'", "git"));
+    }
+
+    #[test]
+    fn compound_word_boundary_kept() {
+        assert!(!fires("gitk && gitx", "git"));
+        assert!(fires("gitk && git x", "git"));
+    }
+
+    #[test]
+    fn compound_only_separators_no_match() {
+        assert!(!fires("&& ; | ||", "&&"));
+        assert!(!fires("&& ; | ||", "git"));
+        assert!(fires("&& ; | || git status", "git"));
+    }
+
+    #[test]
+    fn compound_unsupported_boundaries_do_not_match() {
+        assert!(!fires("sleep 1 & git status", "git"));
+        assert!(!fires("cd x\ngit status", "git"));
+        assert!(!fires("echo $(git status)", "git"));
+        assert!(!fires("echo `git status`", "git"));
+    }
+
+    #[test]
+    fn compound_grouping_is_entered() {
+        assert!(fires("(git status)", "git"));
+        assert!(fires("cd x && (git status)", "git"));
+        assert!(fires("{ git status; }", "git"));
+        assert!(fires("(cd x && git status)", "git"));
+        assert!(fires("( git status )", "git"));
+        assert!(!fires("{ }", "git"));
+        assert!(!fires("( )", "git"));
+    }
+
+    #[test]
+    fn compound_pipe_ampersand_separates() {
+        assert!(fires("make |& git x", "git"));
+        assert!(!fires("make |& gitk", "git"));
+    }
+
+    #[test]
+    fn compound_heredoc_and_comment_are_not_recognised() {
+        assert!(fires("cat <<EOF\nfoo; git status\nEOF", "git"));
+        assert!(fires("echo hi # a; git status", "git"));
+    }
+
+    #[test]
+    fn bash_dash_c_depth_is_capped() {
+        let nested = |n: usize| format!("{}git status", "bash -c ".repeat(n));
+        assert!(fires(&nested(MAX_SCRIPT_DEPTH), "git"));
+        assert!(!fires(&nested(MAX_SCRIPT_DEPTH + 1), "git"));
     }
 
     #[test]

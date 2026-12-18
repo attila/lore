@@ -378,28 +378,34 @@ fires on all these:
 - `env -i git status`: env with `-i` (hermetic-environment flag)
 - `env A=1 env B=2 git status`: nested env wrappers; each `env` scope is unwrapped in turn
 - `sudo env A=1 git pull`: one `sudo` wrapper followed by one `env` wrapper
-- `bash -c "git status"`: `bash -c` quoted-command extraction; the first token inside the quoted
-  body is the effective command head
-- `sh -c 'gh pr create'`: same as above with single quotes; `sh` is treated identically to `bash`
+- `bash -c "git status"`: `bash -c` quoted-command extraction; the quoted body is matched as a
+  command of its own
+- `sh -c 'gh pr create'`: same as above with single quotes; `sh` is treated like `bash`
+- `cd repo && git status`, `ls | git hash-object --stdin`, `false || git fetch`, `a; git status`:
+  `&&`, `||`, `;`, `|` and `|&` each start a new simple command; any one can match
+- `bash -c 'cd x && git status'`: the body of `bash -c` is split the same way
+- `(git status)`, `cd x && (git status)`, `{ git status; }`: a leading `(` or `{` is skipped
+
+Separators inside quotes or escaped with a backslash do not split, so `echo "a && git x"` does not
+fire.
 
 The matcher operates on the raw command string. It never passes through the FTS-cleaning that strips
 short tokens, so two-character commands like `gh` survive intact.
 
-**Documented limitations.** The matcher unwraps at most one outer `sudo` scope, any number of nested
-`env` scopes, and one outer `bash -c` / `sh -c` scope. The following do `NOT` fire on
-`bash_command_starts_with: [git]`:
+**Documented limitations.** Each simple command unwraps at most one outer `sudo` scope. Nested `env`
+scopes unwrap to any depth; `bash -c` / `sh -c` bodies unwrap to 8 levels. The following do `NOT`
+fire on `bash_command_starts_with: [git]`:
 
-- `bash -c "echo \"git status\""`: nested-quote / escaped-quote handling inside `bash -c` is not
-  implemented; the matcher splits at the first matching outer quote and does not unescape inner
-  ones.
-- `bash -c "sudo git status"`: wrapper-stripping inside the quoted `bash -c` body is not recursive;
-  the matcher takes the body's first whitespace-delimited token verbatim (`sudo`), so an inner
-  wrapper is not unwrapped.
+- `bash -c "echo \"git status\""`: escaped quotes inside `bash -c` are not handled; the matcher ends
+  the body at the first matching outer quote.
 - `env "A=value with spaces" git status`: quoted `KEY=VAL` with internal spaces is not recognised;
   the tokeniser splits the value at the first space.
+- `sleep 1 & git status`: a single `&` does not start a new simple command.
+- `cd repo` then `git status` on the next line: a newline does not start a new simple command.
+- `echo $(git status)` and `` echo `git status` ``: command substitution is not entered.
 
-In practice these forms are unusual; a single sudo, nested env wrappers, and a single `bash -c`
-covers nearly all realistic invocations.
+Shell comments and heredoc bodies are not recognised, so `echo hi # a; git status` and a heredoc
+body containing `foo; git status` do fire.
 
 ### Empty-list semantics
 
