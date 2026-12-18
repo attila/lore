@@ -378,12 +378,11 @@ fires on all these:
 - `env -i git status`: env with `-i` (hermetic-environment flag)
 - `env A=1 env B=2 git status`: nested env wrappers; each `env` scope is unwrapped in turn
 - `sudo env A=1 git pull`: one `sudo` wrapper followed by one `env` wrapper
-- `bash -c "git status"`: `bash -c` quoted-command extraction; the quoted body is matched as a
-  command of its own
-- `sh -c 'gh pr create'`: same as above with single quotes; `sh` is treated like `bash`
+- `bash -c "git status"`: the quoted body is matched as a command of its own
+- `sh -c 'gh pr create'`: single quotes; `sh` is treated like `bash`
 - `cd repo && git status`, `ls | git hash-object --stdin`, `false || git fetch`, `a; git status`:
-  `&&`, `||`, `;`, `|` and `|&` each start a new simple command; any one can match
-- `bash -c 'cd x && git status'`: the body of `bash -c` is split the same way
+  `&&`, `||`, `;`, `|` and `|&` each start a new command
+- `bash -c 'cd x && git status'`: `bash -c` bodies split the same way
 - `(git status)`, `cd x && (git status)`, `{ git status; }`: a leading `(` or `{` is skipped
 
 Separators inside quotes or escaped with a backslash do not split, so `echo "a && git x"` does not
@@ -396,12 +395,12 @@ short tokens, so two-character commands like `gh` survive intact.
 scopes unwrap to any depth; `bash -c` / `sh -c` bodies unwrap to 8 levels. The following do `NOT`
 fire on `bash_command_starts_with: [git]`:
 
-- `bash -c "echo \"git status\""`: escaped quotes inside `bash -c` are not handled; the matcher ends
-  the body at the first matching outer quote.
+- `bash -c "echo \"git status\""`: escaped quotes are not handled; the body ends at the first
+  matching quote.
 - `env "A=value with spaces" git status`: quoted `KEY=VAL` with internal spaces is not recognised;
   the tokeniser splits the value at the first space.
-- `sleep 1 & git status`: a single `&` does not start a new simple command.
-- `cd repo` then `git status` on the next line: a newline does not start a new simple command.
+- `sleep 1 & git status`: a single `&` does not split.
+- `cd repo` then `git status` on the next line: a newline does not split.
 - `echo $(git status)` and `` echo `git status` ``: command substitution is not entered.
 
 Shell comments and heredoc bodies are not recognised, so `echo hi # a; git status` and a heredoc
