@@ -208,9 +208,10 @@ structured queries such as `rust AND (validate OR email)`.
 
 ## Vector Search
 
-When hybrid mode is enabled and the embedding server is reachable, the query is also embedded as a
-vector. The vector is compared against stored pattern embeddings using Euclidean distance via
-sqlite-vec. Lore's vectors have unit length, so this ranks results as cosine similarity would.
+In hybrid mode the query is also embedded. Hooks embed the extracted terms as plain words;
+`lore search` and the Model Context Protocol server embed the text as given. The vector is compared
+against stored patterns by Euclidean distance in sqlite-vec; unit length makes this match cosine
+similarity.
 
 The embedding text for each chunk is constructed as: `{title}\n{tags}\n{body}`. This means tags and
 titles contribute to semantic similarity, not only lexical matching.

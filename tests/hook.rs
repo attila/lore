@@ -3468,3 +3468,82 @@ fn hook_warns_and_injects_text_results_when_the_index_records_another_model() {
     }
     let _ = std::fs::remove_file(lore::hook::dedup_file_path(&session_id));
 }
+
+/// Records every text handed to the embedder.
+struct RecordingEmbedder {
+    inner: FakeEmbedder,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl RecordingEmbedder {
+    fn new() -> Self {
+        Self {
+            inner: FakeEmbedder::new(),
+            seen: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl lore::embeddings::Embedder for RecordingEmbedder {
+    fn embed(&self, input: &str) -> anyhow::Result<Vec<f32>> {
+        self.seen.lock().unwrap().push(input.to_string());
+        self.inner.embed(input)
+    }
+
+    fn provider(&self) -> &str {
+        self.inner.provider()
+    }
+
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+}
+
+#[test]
+fn gated_search_embeds_cleaned_terms_without_language_names() {
+    let (_tmp, _db_path, config) = setup_min_relevance_universal_env();
+    let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
+    let embedder = RecordingEmbedder::new();
+    let terms: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+
+    lore::hook::search_with_threshold_gated(&db, &embedder, &config, "a OR b OR c", &terms, &[])
+        .expect("search should succeed");
+    assert_eq!(embedder.seen(), ["a b c"]);
+
+    let embedder = RecordingEmbedder::new();
+    let langs = vec!["rust".to_string()];
+    lore::hook::search_with_threshold_gated(
+        &db,
+        &embedder,
+        &config,
+        "rust AND (a OR b OR c)",
+        &terms,
+        &langs,
+    )
+    .expect("search should succeed");
+    assert_eq!(embedder.seen(), ["a b c"]);
+}
+
+#[test]
+fn post_tool_use_embeds_error_terms_as_plain_words() {
+    let (_tmp, _db_path, config) = setup_min_relevance_universal_env();
+    let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
+    let embedder = RecordingEmbedder::new();
+    let input: lore::hook::HookInput = serde_json::from_value(serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "cargo build"},
+        "tool_response": {"exit_code": 1, "stderr": "borrowed value missing lifetime"},
+    }))
+    .unwrap();
+
+    lore::hook::handle_hook(&input, &db, &embedder, &config).unwrap();
+
+    let seen = embedder.seen();
+    assert_eq!(seen.len(), 1, "one embed call expected: {seen:?}");
+    assert_eq!(seen[0], "borrowed value missing lifetime");
+}
