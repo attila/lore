@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Universal patterns with an `applies_when` predicate inject once per session and again after
+  compaction, and two stores used in one session no longer suppress each other's patterns. (#87)
 - Frontmatter lists split across several lines, as YAML formatters write them, now load in full, and
   ingest warns about a `tags:` key it cannot read. (#83)
 
