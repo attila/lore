@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Universal patterns with an `applies_when` predicate inject once per session and again after
   compaction, and two stores used in one session no longer suppress each other's patterns. (#87)
+- Match `bash_command_starts_with` against every command in a chain joined by `&&`, `||`, `;`, `|`
+  or `|&`, including inside `bash -c` and grouped commands, so `cd repo && gh pr create` matches
+  `gh`. (#88)
 - Frontmatter lists split across several lines, as YAML formatters write them, now load in full, and
   ingest warns about a `tags:` key it cannot read. (#83)
 - Hook searches embed the inferred languages and extracted terms as plain words rather than the
