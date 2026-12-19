@@ -428,6 +428,9 @@ impl KnowledgeDB {
     /// Column weights (positional, matching FTS5 column order):
     /// `title`=10, `body`=1, `tags`=5, `source_file`=0
     ///
+    /// The indexed `title` is the file's title for every chunk of the file; a
+    /// section heading is matched as part of the chunk body.
+    ///
     /// The query is sanitized before passing to FTS5 `MATCH` so that
     /// arbitrary user input (file paths, dotted names, etc.) never crashes.
     pub fn search_fts(&self, query: &str, limit: usize) -> anyhow::Result<Vec<SearchResult>> {
@@ -1130,17 +1133,13 @@ pub fn sanitize_fts_query(query: &str) -> String {
 ///   v1→v2 required `lore ingest --force` because new behaviour depended
 ///   on populated columns.
 /// - v3: introduced `applies_when_json TEXT NULL` column on `chunks` and
-///   `patterns`. Purely additive: `NULL` means "no predicate" which is the
-///   pre-Track-1 behaviour. `check_schema_compatibility` migrates v2→v3 in
-///   place via `ALTER TABLE` on first open — no `--force` required.
+///   `patterns`.
 /// - v4: introduced `language_json TEXT NULL` column on `chunks` and
-///   `patterns`. Purely additive: `NULL` means "no `language:` declared"
-///   and the retrieval gate falls back to FTS coincidence (R10).
-///   `check_schema_compatibility` migrates v3→v4 in place via
-///   `ALTER TABLE` on first open — no `--force` required for the common
-///   path. See `docs/solutions/conventions/schema-migration-strategy-2026-05-14.md`
-///   for the additive-vs-bail decision rubric.
-const SCHEMA_VERSION: u32 = 4;
+///   `patterns`.
+/// - v5: the `patterns_fts` title column holds the file title for every
+///   chunk of a file. Every older populated store requires
+///   `lore ingest --force`.
+const SCHEMA_VERSION: u32 = 5;
 
 /// Authoritative DDL for the `chunks` table. Used by both `KnowledgeDB::init`
 /// (fresh-DB path, `CREATE TABLE IF NOT EXISTS`) and `KnowledgeDB::clear_all`
@@ -1272,46 +1271,9 @@ fn vector_table_sql(conn: &Connection) -> rusqlite::Result<Option<String>> {
 ///
 /// Returns `Ok(())` when either the database is fresh (no `chunks` table yet
 /// — `init` will stamp the version after DDL) or the stored version is at
-/// least the current target. Returns a friendly upgrade-required error for
-/// old-schema databases that cannot be migrated additively.
-///
-/// Two migration policies coexist here:
-///
-/// - **Additive bump (v2 → v3, v3 → v4).** Both bumps added a single
-///   nullable `TEXT` column with no default; existing rows carry `NULL`
-///   and behave as if the new field is absent (v3: no predicate; v4: no
-///   `language:` declared). We detect each case via the version comparison
-///   and apply `ALTER TABLE` statements on the spot, stamp the new
-///   `PRAGMA user_version`, and return `Ok(())`. A binary two versions
-///   behind (v2 → v4) folds both column adds into one transaction. No
-///   `lore ingest --force` is required for users on v2 or v3.
-/// - **Hard bail (anything older).** Pre-v2 databases predate the
-///   `is_universal` plumbing and would still fail subsequent SELECTs with
-///   "no such column" errors. Those users see the existing upgrade
-///   advisory naming `lore ingest --force` as the sanctioned remedy.
-///
-/// Replaces the earlier `PRAGMA table_info(chunks)` column-parsing probe:
-/// both approaches catch the same hazard, but `user_version` is a single
-/// integer read and scales to future schema bumps without another column
-/// name to cross-reference.
-///
-/// Returns `true` when the named column exists on the named table. Used by
-/// the v2 → v3 idempotency check so a re-entered migration (after a partial
-/// crash or concurrent open) skips an already-added column rather than
-/// erroring with "duplicate column". Table and column names are crate
-/// constants — no SQL injection surface.
-fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(1)?;
-        if name == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
+/// least the current target. Any older populated database hard-bails with an
+/// upgrade advisory naming `lore ingest --force`. Never upgrade a store in
+/// place when a bump changes what ingest writes into existing columns.
 fn check_schema_compatibility(conn: &Connection) -> anyhow::Result<()> {
     let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version >= SCHEMA_VERSION {
@@ -1328,101 +1290,6 @@ fn check_schema_compatibility(conn: &Connection) -> anyhow::Result<()> {
         )
         .unwrap_or(0);
     if chunks_exists == 0 {
-        return Ok(());
-    }
-
-    // Forward-compatible v2 → v3 migration: the `applies_when_json` column
-    // was added as nullable with no default, so existing populated DBs can
-    // be migrated in place without rebuilding the index. This branch must
-    // run before the chunk-count short-circuit below so that empty-but-v2
-    // DBs also receive the column (otherwise a re-ingest after a clean
-    // v2 install would fail to bind the new column on insert).
-    //
-    // The migration is wrapped in a single transaction and uses column-
-    // presence checks to stay idempotent: a partial migration that crashed
-    // (or lost a race against a concurrent open) before the user_version
-    // stamp will re-enter this branch and skip the already-added column,
-    // then commit the user_version bump. Without idempotency, the second
-    // open would error with "duplicate column" and leave the DB stuck at
-    // v2 with the column already present.
-    if version == 2 {
-        let chunks_has_column = column_exists(conn, "chunks", "applies_when_json")?;
-        let patterns_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'patterns'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        let patterns_has_column = if patterns_exists != 0 {
-            column_exists(conn, "patterns", "applies_when_json")?
-        } else {
-            true
-        };
-
-        let mut sql = String::from("BEGIN IMMEDIATE;\n");
-        if !chunks_has_column {
-            sql.push_str("ALTER TABLE chunks ADD COLUMN applies_when_json TEXT;\n");
-        }
-        if patterns_exists != 0 && !patterns_has_column {
-            sql.push_str("ALTER TABLE patterns ADD COLUMN applies_when_json TEXT;\n");
-        }
-        // Also add the v3→v4 column so we don't bounce through two
-        // upgrade passes for a binary that's two versions behind. The
-        // v3→v4 branch below uses the same column_exists idempotency
-        // guard if reached separately.
-        let chunks_has_language = column_exists(conn, "chunks", "language_json")?;
-        if !chunks_has_language {
-            sql.push_str("ALTER TABLE chunks ADD COLUMN language_json TEXT;\n");
-        }
-        let patterns_has_language = if patterns_exists != 0 {
-            column_exists(conn, "patterns", "language_json")?
-        } else {
-            true
-        };
-        if patterns_exists != 0 && !patterns_has_language {
-            sql.push_str("ALTER TABLE patterns ADD COLUMN language_json TEXT;\n");
-        }
-        sql.push_str("PRAGMA user_version = ");
-        sql.push_str(&SCHEMA_VERSION.to_string());
-        sql.push_str(";\n");
-        sql.push_str("COMMIT;");
-        conn.execute_batch(&sql)?;
-        return Ok(());
-    }
-
-    // Forward-compatible v3 → v4 migration: the `language_json` column
-    // was added as nullable with no default, so existing populated DBs
-    // can be migrated in place without rebuilding the index. Mirrors
-    // the v2→v3 shape exactly: column-presence idempotency guards,
-    // single transaction, version stamp at commit.
-    if version == 3 {
-        let chunks_has_column = column_exists(conn, "chunks", "language_json")?;
-        let patterns_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'patterns'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        let patterns_has_column = if patterns_exists != 0 {
-            column_exists(conn, "patterns", "language_json")?
-        } else {
-            true
-        };
-
-        let mut sql = String::from("BEGIN IMMEDIATE;\n");
-        if !chunks_has_column {
-            sql.push_str("ALTER TABLE chunks ADD COLUMN language_json TEXT;\n");
-        }
-        if patterns_exists != 0 && !patterns_has_column {
-            sql.push_str("ALTER TABLE patterns ADD COLUMN language_json TEXT;\n");
-        }
-        sql.push_str("PRAGMA user_version = ");
-        sql.push_str(&SCHEMA_VERSION.to_string());
-        sql.push_str(";\n");
-        sql.push_str("COMMIT;");
-        conn.execute_batch(&sql)?;
         return Ok(());
     }
 
@@ -1544,9 +1411,12 @@ pub fn insert_chunk_in_tx(
         ],
     )?;
 
+    // The patterns row must already be written in this transaction: the file
+    // title comes from it, and the chunk's section heading must never index
+    // as the title.
     tx.execute(
         "INSERT INTO patterns_fts (chunk_id, title, body, tags, source_file)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+         VALUES (?1, COALESCE((SELECT title FROM patterns WHERE source_file = ?5), ?2), ?3, ?4, ?5)",
         params![
             chunk.id,
             chunk.title,
@@ -3625,15 +3495,14 @@ mod tests {
 
     // -- applies_when_json column (U1) ---------------------------------------
     //
-    // Cover the four scenarios the universal-pattern-predicate plan calls out
-    // for U1: fresh-DB happy path with column presence and round-trip; clear_all
-    // produces a clean v3 DB; v2 → v3 ALTER TABLE migration on first open;
-    // sibling expansion via `chunks_by_sources` returns the new column.
+    // Cover fresh-DB column presence and round-trip, clear_all producing a
+    // clean current-schema DB, and sibling expansion via `chunks_by_sources`
+    // returning the new column.
 
     #[test]
     fn fresh_db_carries_applies_when_json_column_on_both_tables() {
         // Happy path: a freshly initialised DB has `applies_when_json` on
-        // both `chunks` and `patterns` and is stamped at v3.
+        // both `chunks` and `patterns`.
         let db = open_memory_db();
         db.init().unwrap();
         db.ensure_vector_table(4).unwrap();
@@ -3876,438 +3745,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Migration test inherently long: builds full
-    // v2 schema (DDL minus the new column), populates rows, opens with the
-    // production probe, and verifies multiple post-migration invariants.
-    fn open_migrates_v2_database_to_v3_via_alter_table() {
-        // Migration regression: build a v2 DB by hand (DDL without
-        // `applies_when_json`, populated with sample chunks and a patterns
-        // row, `PRAGMA user_version = 2`) and call `KnowledgeDB::open`. The
-        // probe must apply two `ALTER TABLE` additions, stamp
-        // `PRAGMA user_version = 3`, and return successfully without bailing.
-        // Existing rows survive with `applies_when_json = NULL`. A fresh
-        // ingest after migration writes the column normally — pinning that
-        // the migrated schema is fully usable for new writes.
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("v2.db");
-
-        // Hand-build the v2 schema. Mirrors the `is_universal`-era DDL
-        // exactly, less the new column. We also create the FTS / vec virtual
-        // tables so subsequent `insert_chunk` calls have somewhere to land.
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE chunks (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    tags TEXT DEFAULT '',
-                    source_file TEXT NOT NULL,
-                    heading_path TEXT DEFAULT '',
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    ingested_at TEXT DEFAULT (datetime('now'))
-                );
-                CREATE INDEX idx_chunks_source_file ON chunks(source_file);
-                CREATE TABLE patterns (
-                    source_file  TEXT PRIMARY KEY,
-                    title        TEXT NOT NULL,
-                    tags         TEXT NOT NULL,
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    raw_body     TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    ingested_at  TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                CREATE TABLE ingest_metadata (key TEXT PRIMARY KEY, value TEXT);
-                CREATE VIRTUAL TABLE patterns_fts USING fts5(
-                    title, body, tags, source_file, chunk_id UNINDEXED,
-                    tokenize = 'porter unicode61'
-                );",
-            )
-            .unwrap();
-            // The vec virtual table is dimensions-bound — we must register
-            // sqlite-vec for this connection before creating it.
-            super::register_sqlite_vec();
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE patterns_vec USING vec0(
-                    id TEXT PRIMARY KEY,
-                    embedding float[4]
-                );",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks \
-                 (id, title, body, source_file, heading_path, tags, is_universal) \
-                 VALUES ('legacy1', 'Legacy', 'Legacy body content', 'legacy.md', \
-                         '', 'workflow', 0)",
-                [],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO patterns \
-                 (source_file, title, tags, is_universal, raw_body, content_hash) \
-                 VALUES ('legacy.md', 'Legacy', 'workflow', 0, 'Legacy body content', \
-                         'deadbeefdeadbeef')",
-                [],
-            )
-            .unwrap();
-            conn.pragma_update(None, "user_version", 2u32).unwrap();
-        }
-
-        // Open via the regular path — no `--force`. The probe must migrate
-        // in place and return successfully.
-        let db = KnowledgeDB::open(&db_path)
-            .expect("v2 → v3 additive migration must apply silently on KnowledgeDB::open");
-
-        let user_version: u32 = db
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(
-            user_version, SCHEMA_VERSION,
-            "PRAGMA user_version must be bumped to v3 after migration"
-        );
-
-        let chunk_columns: Vec<String> = db
-            .conn
-            .prepare("PRAGMA table_info(chunks)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            chunk_columns.iter().any(|c| c == "applies_when_json"),
-            "chunks must carry applies_when_json after migration, got: {chunk_columns:?}"
-        );
-
-        let pattern_columns: Vec<String> = db
-            .conn
-            .prepare("PRAGMA table_info(patterns)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            pattern_columns.iter().any(|c| c == "applies_when_json"),
-            "patterns must carry applies_when_json after migration, got: {pattern_columns:?}"
-        );
-
-        // Existing rows survive — title and body intact, new column NULL.
-        let (legacy_title, legacy_predicate): (String, Option<String>) = db
-            .conn
-            .query_row(
-                "SELECT title, applies_when_json FROM chunks WHERE id = 'legacy1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(legacy_title, "Legacy");
-        assert_eq!(
-            legacy_predicate, None,
-            "migrated row must default applies_when_json to NULL"
-        );
-
-        // The migrated patterns row likewise carries NULL.
-        let pattern_predicate: Option<String> = db
-            .conn
-            .query_row(
-                "SELECT applies_when_json FROM patterns WHERE source_file = 'legacy.md'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(pattern_predicate, None);
-
-        // A fresh insert against the migrated schema writes the new column
-        // normally — pinning that the migration leaves the schema fully
-        // usable for subsequent writes (no "column missing" failures).
-        let new_chunk = Chunk {
-            id: "fresh1".into(),
-            title: "Fresh".into(),
-            body: "Fresh body content for the migrated DB".into(),
-            tags: "universal".into(),
-            source_file: "fresh.md".into(),
-            heading_path: String::new(),
-            is_universal: true,
-            applies_when_json: Some(r#"{"tools":["Bash"]}"#.into()),
-            language_json: None,
-        };
-        db.insert_chunk(&new_chunk, None).unwrap();
-
-        let fresh_predicate: Option<String> = db
-            .conn
-            .query_row(
-                "SELECT applies_when_json FROM chunks WHERE id = 'fresh1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(fresh_predicate, Some(r#"{"tools":["Bash"]}"#.to_string()));
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)] // Migration test inherently long: builds full
-    // v3 schema (DDL minus the new column), populates rows, opens with the
-    // production probe, and verifies multiple post-migration invariants.
-    fn open_migrates_v3_database_to_v4_via_alter_table() {
-        // Migration regression: build a v3 DB by hand (DDL with
-        // `applies_when_json` but without `language_json`, populated with
-        // sample chunks and a patterns row, `PRAGMA user_version = 3`) and
-        // call `KnowledgeDB::open`. The probe must apply two `ALTER TABLE`
-        // additions, stamp `PRAGMA user_version = 4`, and return
-        // successfully without bailing. Existing rows survive with
-        // `language_json = NULL`.
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("v3.db");
-
-        // Hand-build the v3 schema. Mirrors the post-Track-1 DDL exactly,
-        // less the new `language_json` column. We also create the FTS / vec
-        // virtual tables so subsequent reads have somewhere to attach.
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE chunks (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    tags TEXT DEFAULT '',
-                    source_file TEXT NOT NULL,
-                    heading_path TEXT DEFAULT '',
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    applies_when_json TEXT,
-                    ingested_at TEXT DEFAULT (datetime('now'))
-                );
-                CREATE INDEX idx_chunks_source_file ON chunks(source_file);
-                CREATE TABLE patterns (
-                    source_file       TEXT PRIMARY KEY,
-                    title             TEXT NOT NULL,
-                    tags              TEXT NOT NULL,
-                    is_universal      INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    raw_body          TEXT NOT NULL,
-                    content_hash      TEXT NOT NULL,
-                    applies_when_json TEXT,
-                    ingested_at       TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                CREATE TABLE ingest_metadata (key TEXT PRIMARY KEY, value TEXT);
-                CREATE VIRTUAL TABLE patterns_fts USING fts5(
-                    title, body, tags, source_file, chunk_id UNINDEXED,
-                    tokenize = 'porter unicode61'
-                );",
-            )
-            .unwrap();
-            super::register_sqlite_vec();
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE patterns_vec USING vec0(
-                    id TEXT PRIMARY KEY,
-                    embedding float[4]
-                );",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks \
-                 (id, title, body, source_file, heading_path, tags, is_universal, \
-                  applies_when_json) \
-                 VALUES ('legacy1', 'Legacy', 'Legacy body content', 'legacy.md', \
-                         '', 'workflow', 0, NULL)",
-                [],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO patterns \
-                 (source_file, title, tags, is_universal, raw_body, content_hash, \
-                  applies_when_json) \
-                 VALUES ('legacy.md', 'Legacy', 'workflow', 0, 'Legacy body content', \
-                         'deadbeefdeadbeef', NULL)",
-                [],
-            )
-            .unwrap();
-            conn.pragma_update(None, "user_version", 3u32).unwrap();
-        }
-
-        // Open via the regular path — no `--force`. The probe must migrate
-        // in place and return successfully.
-        let db = KnowledgeDB::open(&db_path)
-            .expect("v3 → v4 additive migration must apply silently on KnowledgeDB::open");
-
-        let user_version: u32 = db
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(
-            user_version, SCHEMA_VERSION,
-            "PRAGMA user_version must be bumped to v4 after migration"
-        );
-
-        let chunk_columns: Vec<String> = db
-            .conn
-            .prepare("PRAGMA table_info(chunks)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            chunk_columns.iter().any(|c| c == "language_json"),
-            "chunks must carry language_json after migration, got: {chunk_columns:?}"
-        );
-
-        let pattern_columns: Vec<String> = db
-            .conn
-            .prepare("PRAGMA table_info(patterns)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            pattern_columns.iter().any(|c| c == "language_json"),
-            "patterns must carry language_json after migration, got: {pattern_columns:?}"
-        );
-
-        // Existing rows survive — title and body intact, new column NULL.
-        let (legacy_title, legacy_language): (String, Option<String>) = db
-            .conn
-            .query_row(
-                "SELECT title, language_json FROM chunks WHERE id = 'legacy1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(legacy_title, "Legacy");
-        assert_eq!(
-            legacy_language, None,
-            "migrated row must default language_json to NULL"
-        );
-
-        // The migrated patterns row likewise carries NULL.
-        let pattern_language: Option<String> = db
-            .conn
-            .query_row(
-                "SELECT language_json FROM patterns WHERE source_file = 'legacy.md'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(pattern_language, None);
-    }
-
-    #[test]
-    fn open_v4_database_is_no_op_idempotent() {
-        // After a clean migration, re-opening the same DB must not
-        // re-apply ALTER TABLE (the `column_exists` guard short-circuits).
-        // Pinned because rusqlite would error with "duplicate column" if
-        // the idempotency guard regressed.
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("v4.db");
-        let db = KnowledgeDB::open(&db_path).unwrap();
-        db.init().unwrap();
-        db.ensure_vector_table(4).unwrap();
-        drop(db);
-
-        // Re-open — no migration runs because version is already at target,
-        // but if the guard were absent and someone manually dropped
-        // user_version back to 3 we'd want column_exists to still no-op.
-        // Simulate that exact case.
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.pragma_update(None, "user_version", 3u32).unwrap();
-        }
-        let _db = KnowledgeDB::open(&db_path)
-            .expect("re-running v3 → v4 migration on an already-v4 schema must be idempotent");
-    }
-
-    #[test]
-    fn open_migrates_v2_database_straight_to_v4_in_one_pass() {
-        // A binary two versions behind (v2) must reach v4 in a single
-        // open: the v2 → v3 branch folds the language_json adds into the
-        // same transaction. Validates the binary-skipping-version
-        // path so we don't bounce through two upgrade passes.
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("v2.db");
-
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE chunks (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    tags TEXT DEFAULT '',
-                    source_file TEXT NOT NULL,
-                    heading_path TEXT DEFAULT '',
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    ingested_at TEXT DEFAULT (datetime('now'))
-                );
-                CREATE TABLE patterns (
-                    source_file  TEXT PRIMARY KEY,
-                    title        TEXT NOT NULL,
-                    tags         TEXT NOT NULL,
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    raw_body     TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    ingested_at  TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                CREATE TABLE ingest_metadata (key TEXT PRIMARY KEY, value TEXT);
-                CREATE VIRTUAL TABLE patterns_fts USING fts5(
-                    title, body, tags, source_file, chunk_id UNINDEXED,
-                    tokenize = 'porter unicode61'
-                );",
-            )
-            .unwrap();
-            super::register_sqlite_vec();
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE patterns_vec USING vec0(
-                    id TEXT PRIMARY KEY,
-                    embedding float[4]
-                );",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks \
-                 (id, title, body, source_file, heading_path, tags, is_universal) \
-                 VALUES ('legacy1', 'Legacy', 'Legacy body content', 'legacy.md', \
-                         '', 'workflow', 0)",
-                [],
-            )
-            .unwrap();
-            conn.pragma_update(None, "user_version", 2u32).unwrap();
-        }
-
-        let db = KnowledgeDB::open(&db_path)
-            .expect("v2 → v4 single-pass migration must apply on KnowledgeDB::open");
-
-        let user_version: u32 = db
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(user_version, SCHEMA_VERSION);
-
-        let chunk_columns: Vec<String> = db
-            .conn
-            .prepare("PRAGMA table_info(chunks)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            chunk_columns.iter().any(|c| c == "applies_when_json"),
-            "v2 → v4 must add applies_when_json: {chunk_columns:?}"
-        );
-        assert!(
-            chunk_columns.iter().any(|c| c == "language_json"),
-            "v2 → v4 must add language_json: {chunk_columns:?}"
-        );
-    }
-
-    #[test]
     fn clear_all_after_v4_bump_recreates_language_json_column() {
         // Edge case mirror of `clear_all_after_v3_bump_*`: `clear_all`
         // drops and recreates from `CHUNKS_DDL` / `PATTERNS_DDL`, which
@@ -4353,7 +3790,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_init_stamps_v4_user_version() {
+    fn fresh_init_stamps_current_user_version() {
         let db = open_memory_db();
         db.init().unwrap();
         db.ensure_vector_table(4).unwrap();
@@ -4361,15 +3798,14 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(user_version, 4);
+        assert_eq!(user_version, SCHEMA_VERSION);
     }
 
     #[test]
     fn open_v1_database_hard_bails_with_advisory() {
         // Pre-v2 databases predate the is_universal plumbing and cannot
         // be migrated additively. Regression test for the hard-bail
-        // branch — must continue to fire after the v3 → v4 branch was
-        // added.
+        // branch.
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("v1.db");
         {
@@ -4404,6 +3840,77 @@ mod tests {
             msg.contains("lore ingest --force"),
             "advisory must name `lore ingest --force` as the remedy: {msg}"
         );
+    }
+
+    #[test]
+    fn open_previous_schema_version_hard_bails_with_advisory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("previous.db");
+        let db = KnowledgeDB::open(&db_path).unwrap();
+        db.init().unwrap();
+        db.insert_chunk(
+            &make_chunk("c1", "Trigger", "Trigger body text here", "a.md"),
+            None,
+        )
+        .unwrap();
+        drop(db);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+
+        let Err(err) = KnowledgeDB::open(&db_path) else {
+            panic!("previous schema version must hard-bail");
+        };
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("lore ingest --force"),
+            "advisory must name `lore ingest --force` as the remedy: {msg}"
+        );
+    }
+
+    #[test]
+    fn fts_title_is_file_title_and_section_heading_matches_as_body() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = KnowledgeDB::open(&tmp.path().join("t.db")).unwrap();
+        db.init().unwrap();
+        for (file, title) in [
+            ("a.md", "Alpha Guide"),
+            ("b.md", "Beta Guide"),
+            ("c.md", "Gamma Guide"),
+        ] {
+            let body = format!("## Trigger\n\n{title} body text here.");
+            let chunk = make_chunk(file, "Trigger", &body, file);
+            let content = format!("# {title}\n\n{body}\n");
+            let row =
+                crate::chunking::pattern_row_from(&content, file, std::slice::from_ref(&chunk));
+            let tx = db.begin_immediate_tx().unwrap();
+            upsert_pattern_in_tx(&tx, &row).unwrap();
+            insert_chunk_in_tx(&tx, &chunk, None).unwrap();
+            tx.commit().unwrap();
+        }
+
+        let title_sources = |query: &str| -> Vec<String> {
+            let mut stmt = db
+                .conn
+                .prepare(
+                    "SELECT DISTINCT source_file FROM patterns_fts \
+                     WHERE patterns_fts MATCH ?1 ORDER BY source_file",
+                )
+                .unwrap();
+            stmt.query_map([query], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(title_sources("title:Alpha"), ["a.md"]);
+        assert!(title_sources("title:Trigger").is_empty());
+        assert_eq!(title_sources("Trigger"), ["a.md", "b.md", "c.md"]);
+
+        let by_heading = db.search_fts("Trigger", 10).unwrap();
+        assert_eq!(by_heading.len(), 3, "heading text still matches as body");
+        assert!(by_heading.iter().all(|r| r.title == "Trigger"));
     }
 
     #[test]
@@ -4457,228 +3964,5 @@ mod tests {
                  row, got: {s:?}"
             );
         }
-    }
-
-    /// T2: v2 → v3 migration on a populated v2 database with FTS5 + vec0
-    /// virtual tables present, populated with a real chunk on each side.
-    /// The existing `open_migrates_v2_database_to_v3_via_alter_table` builds
-    /// the FTS / vec virtuals empty; this variant pins that the additive
-    /// migration leaves both virtual tables queryable end-to-end (an FTS
-    /// `MATCH` returns the seeded row; a vec0 `SELECT` returns the seeded
-    /// row), proving the ALTER TABLE on `chunks`/`patterns` does not corrupt
-    /// the sibling indexes.
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn open_migrates_populated_v2_database_with_fts5_and_vec0_intact() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("v2-populated.db");
-
-        // Register sqlite-vec as an auto-extension BEFORE opening the
-        // hand-built connection so the upcoming `CREATE VIRTUAL TABLE
-        // ... USING vec0` succeeds independent of test ordering.
-        super::register_sqlite_vec();
-
-        // Build a v2 schema that mirrors the production layout: `chunks`,
-        // `patterns`, FTS5 mirror, and vec0 mirror. Populate one chunk row
-        // and one row in each virtual so we can confirm the indexes still
-        // answer queries after the additive ALTER migrates the base tables.
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE chunks (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    tags TEXT DEFAULT '',
-                    source_file TEXT NOT NULL,
-                    heading_path TEXT DEFAULT '',
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    ingested_at TEXT DEFAULT (datetime('now'))
-                );
-                CREATE INDEX idx_chunks_source_file ON chunks(source_file);
-                CREATE TABLE patterns (
-                    source_file  TEXT PRIMARY KEY,
-                    title        TEXT NOT NULL,
-                    tags         TEXT NOT NULL,
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    raw_body     TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    ingested_at  TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                CREATE TABLE ingest_metadata (key TEXT PRIMARY KEY, value TEXT);
-                CREATE VIRTUAL TABLE patterns_fts USING fts5(
-                    title, body, tags, source_file, chunk_id UNINDEXED,
-                    tokenize = 'porter unicode61'
-                );",
-            )
-            .unwrap();
-            super::register_sqlite_vec();
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE patterns_vec USING vec0(
-                    id TEXT PRIMARY KEY,
-                    embedding float[4]
-                );",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks \
-                 (id, title, body, source_file, heading_path, tags, is_universal) \
-                 VALUES ('legacy:Top', 'Legacy', 'Findable distinct content', \
-                         'legacy.md', 'Top', 'workflow', 0)",
-                [],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO patterns \
-                 (source_file, title, tags, is_universal, raw_body, content_hash) \
-                 VALUES ('legacy.md', 'Legacy', 'workflow', 0, \
-                         'Findable distinct content', 'deadbeefdeadbeef')",
-                [],
-            )
-            .unwrap();
-            // Populate the FTS5 mirror with the same row so `MATCH` queries
-            // continue to answer after migration.
-            conn.execute(
-                "INSERT INTO patterns_fts \
-                 (title, body, tags, source_file, chunk_id) \
-                 VALUES ('Legacy', 'Findable distinct content', 'workflow', \
-                         'legacy.md', 'legacy:Top')",
-                [],
-            )
-            .unwrap();
-            // Populate the vec0 mirror with a 4-dim embedding so the vec
-            // search continues to answer after migration.
-            let embedding: [f32; 4] = [0.1, 0.2, 0.3, 0.4];
-            let bytes: Vec<u8> = embedding.iter().flat_map(|f| f.to_le_bytes()).collect();
-            conn.execute(
-                "INSERT INTO patterns_vec (id, embedding) VALUES (?1, ?2)",
-                params!["legacy:Top", bytes],
-            )
-            .unwrap();
-            conn.pragma_update(None, "user_version", 2u32).unwrap();
-        }
-
-        // Migrate via the regular open path; FTS5 / vec0 should survive.
-        let db =
-            KnowledgeDB::open(&db_path).expect("v2 → v3 additive migration must apply silently");
-
-        let user_version: u32 = db
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(user_version, SCHEMA_VERSION);
-
-        // FTS5 still serves a MATCH query for the seeded row.
-        let fts_hit: i64 = db
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM patterns_fts WHERE patterns_fts MATCH ?1",
-                params!["distinct"],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            fts_hit >= 1,
-            "FTS5 virtual must remain queryable after additive v2→v3 migration"
-        );
-
-        // vec0 returns the seeded row (we just verify the row is present and
-        // the embedding column is intact — we are not exercising distance
-        // ranking here, only that the virtual table still answers SELECTs).
-        let vec_hit: String = db
-            .conn
-            .query_row(
-                "SELECT id FROM patterns_vec WHERE id = ?1",
-                params!["legacy:Top"],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(vec_hit, "legacy:Top");
-    }
-
-    /// T3: v2 → v3 migration on a v2 chunks-only database (no `patterns`
-    /// table at all). The probe's `patterns_exists != 0` guard handles the
-    /// case but had no test coverage. We construct that pre-patterns shape,
-    /// open through the production path, and assert successful migration.
-    #[test]
-    fn open_migrates_v2_database_lacking_patterns_table() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("v2-no-patterns.db");
-
-        // Pre-patterns v2 shape: chunks table only, no patterns table. The
-        // `is_universal` column was added in v2 so it is present; the
-        // `patterns` table was added in a different prior bump in this
-        // codebase. The probe must handle this branch without trying to
-        // ALTER a non-existent table.
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE chunks (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    tags TEXT DEFAULT '',
-                    source_file TEXT NOT NULL,
-                    heading_path TEXT DEFAULT '',
-                    is_universal INTEGER NOT NULL DEFAULT 0 \
-                        CHECK (is_universal IN (0, 1)),
-                    ingested_at TEXT DEFAULT (datetime('now'))
-                );
-                CREATE INDEX idx_chunks_source_file ON chunks(source_file);
-                CREATE TABLE ingest_metadata (key TEXT PRIMARY KEY, value TEXT);
-                CREATE VIRTUAL TABLE patterns_fts USING fts5(
-                    title, body, tags, source_file, chunk_id UNINDEXED,
-                    tokenize = 'porter unicode61'
-                );",
-            )
-            .unwrap();
-            super::register_sqlite_vec();
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE patterns_vec USING vec0(
-                    id TEXT PRIMARY KEY,
-                    embedding float[4]
-                );",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO chunks \
-                 (id, title, body, source_file, heading_path, tags, is_universal) \
-                 VALUES ('legacy:Top', 'Legacy', 'Body content here', \
-                         'legacy.md', 'Top', '', 0)",
-                [],
-            )
-            .unwrap();
-            conn.pragma_update(None, "user_version", 2u32).unwrap();
-        }
-
-        // Open should succeed: chunks gets the new column, patterns is
-        // absent so its branch is skipped, user_version stamps to v3.
-        let db = KnowledgeDB::open(&db_path)
-            .expect("v2→v3 migration must succeed even without a patterns table");
-
-        let user_version: u32 = db
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(
-            user_version, SCHEMA_VERSION,
-            "PRAGMA user_version must be bumped to v3 even when patterns table is absent"
-        );
-
-        // The chunks table now carries `applies_when_json`.
-        let chunk_columns: Vec<String> = db
-            .conn
-            .prepare("PRAGMA table_info(chunks)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            chunk_columns.iter().any(|c| c == "applies_when_json"),
-            "chunks must carry applies_when_json after migration without patterns table"
-        );
     }
 }

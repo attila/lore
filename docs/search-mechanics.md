@@ -154,10 +154,10 @@ commensurability is not a concern.
 **Declaration is a gate, not a ranking signal.** The structural branch's `MATCH` expression contains
 only the enrichment terms. The inferred language tokens never enter the FTS predicate. A declared
 pattern is admitted regardless of body vocabulary. Its rank inside the structural branch depends on
-how strongly the enrichment terms match the chunk's `title` (BM25 weight 10) and `tags` (5). It also
+how strongly the enrichment terms match the file's `title` (BM25 weight 10) and `tags` (5). It also
 depends on how strongly the terms match `body` (weight 1). A pattern declaring `language: rust` with
 prose like "Use anyhow for errors" can rank below an undeclared pattern. The undeclared pattern's
-heading reads `## Rust error handling` for the same query. The declaration ensures eligibility, not
+title reads `# Rust error handling` for the same query. The declaration ensures eligibility, not
 dominance. This is intentional. The gate's job is to prevent declared patterns from being filtered
 out by absence of a body keyword. It is not to override BM25 ranking inside their branch.
 

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Rank only a file's own title as a title match, so a section heading shared by many files no longer
+  pulls them in; existing indexes, including v2 and v3, must be rebuilt once with
+  `lore ingest --force`. (#89)
+
 ### Fixed
 
 - Frontmatter lists split across several lines, as YAML formatters write them, now load in full, and
