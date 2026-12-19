@@ -244,8 +244,7 @@ fn handle_session_start(
 /// 2. Build the [`CallContext`] once via [`HookInput::to_call_context`]
 ///    (eager transcript-tail read happens here for non-skip paths).
 /// 3. Engine [`engine::extract_query`] for the FTS query string.
-/// 4. [`search_with_threshold`] for seeds. (U6 will branch on
-///    `min_relevance_universal` for universal results.)
+/// 4. [`search_with_threshold`] for seeds.
 /// 5. [`expand_to_siblings`] to pull every chunk of each matched source.
 /// 6. **Predicate filter** (Track 1, R8): for each universal chunk with a
 ///    non-`None` `applies_when_json`, deserialise to [`AppliesWhen`] and
@@ -644,28 +643,79 @@ fn handle_post_tool_use(
     Ok(Some(HookOutput::additional_context("PostToolUse", context)))
 }
 
-/// Apply the per-class relevance floor: universal chunks are filtered against
-/// `universal_floor`, non-universal chunks against `min_relevance`. The two
-/// floors are independent, so operators can raise the universal bar without
-/// affecting ranked injections (R6).
+/// The relevance gate's decision for one candidate.
 ///
-/// Pure on `Vec<SearchResult>` so unit tests can exercise the branching logic
-/// without standing up a real `KnowledgeDB` and `Embedder`.
-fn apply_relevance_thresholds(
+/// With a query embedding a chunk passes when its cosine similarity reaches
+/// the floor for its class (`min_similarity_universal` for universal chunks)
+/// or, when `keyword_override` is set, when its keyword strength reaches
+/// that. Without one it passes only on keyword strength reaching
+/// `min_keyword`, universal chunks included. Every bound is inclusive.
+///
+/// Pure so unit tests can exercise each branch without a database.
+fn gate_passes(
+    search: &config::SearchConfig,
+    is_universal: bool,
+    similarity: Option<f64>,
+    keyword: Option<f64>,
+    embedded: bool,
+) -> bool {
+    if !embedded {
+        return keyword.is_some_and(|k| k >= search.min_keyword);
+    }
+    let floor = if is_universal {
+        search.effective_min_similarity_universal()
+    } else {
+        search.min_similarity
+    };
+    similarity.is_some_and(|s| s >= floor)
+        || search
+            .keyword_override
+            .is_some_and(|o| keyword.is_some_and(|k| k >= o))
+}
+
+/// Keyword strength of a candidate: the negated BM25 score of the FTS branch
+/// that found it, or `None` when no FTS branch did.
+fn keyword_strength(r: &SearchResult) -> Option<f64> {
+    match (r.score_fts_fallback, r.score_fts_structural) {
+        (Some(a), Some(b)) => Some((-a).max(-b)),
+        (Some(s), None) | (None, Some(s)) => Some(-s),
+        (None, None) => None,
+    }
+}
+
+/// Run the relevance gate over `results`, logging one line per candidate.
+/// Returns the survivors in candidate order with their cosine similarity.
+fn apply_relevance_gate(
+    db: &KnowledgeDB,
+    search: &config::SearchConfig,
+    query_embedding: Option<&[f32]>,
     results: Vec<SearchResult>,
-    min_relevance: f64,
-    universal_floor: f64,
-) -> Vec<SearchResult> {
-    results
-        .into_iter()
-        .filter(|r| {
-            if r.is_universal {
-                r.score >= universal_floor
-            } else {
-                r.score >= min_relevance
+) -> Vec<(SearchResult, Option<f64>)> {
+    let embedded = query_embedding.is_some();
+    let mut survivors = Vec::new();
+    for r in results {
+        let similarity = query_embedding.and_then(|q| match db.chunk_embedding(&r.id) {
+            Ok(stored) => stored.map(|v| crate::embeddings::cosine_similarity(q, &v)),
+            Err(e) => {
+                lore_debug!("gate: cannot read the stored vector of {}: {e}", r.id);
+                None
             }
-        })
-        .collect()
+        });
+        let keyword = keyword_strength(&r);
+        let pass = gate_passes(search, r.is_universal, similarity, keyword, embedded);
+        lore_debug!(
+            "gate: cos={} kw={} universal={} pass={pass} source={} title={}",
+            similarity.map_or_else(|| "-".to_string(), |s| format!("{s:.4}")),
+            keyword.map_or_else(|| "-".to_string(), |k| format!("{k:.4}")),
+            r.is_universal,
+            sanitize_for_log(&r.source_file),
+            sanitize_for_log(&r.title),
+        );
+        if pass {
+            survivors.push((r, similarity));
+        }
+    }
+    survivors
 }
 
 /// Shared search pipeline: embed, hybrid search, threshold filter,
@@ -817,13 +867,10 @@ fn search_pipeline(
     warn_on_mismatch: bool,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
     lore_debug!(
-        "search: query={query:?} inferred={:?} hybrid={} top_k={} min_relevance={:.4} \
-         min_relevance_universal={:.4}",
+        "search: query={query:?} inferred={:?} hybrid={} top_k={}",
         inferred_langs,
         config.search.hybrid,
         config.search.top_k,
-        config.search.min_relevance,
-        config.search.effective_min_relevance_universal(),
     );
 
     let mut phases = trace::Phases::default();
@@ -832,7 +879,6 @@ fn search_pipeline(
     } else {
         None
     };
-    let embed_failed = config.search.hybrid && query_embedding.is_none();
 
     // Over-fetch by 10× so universal chunks scattered in the ranking still
     // surface — the additive promise only works if search sees the universal
@@ -867,39 +913,30 @@ fn search_pipeline(
     }
     lore_debug!("search: {} raw results", results.len());
 
-    // Threshold is only meaningful for hybrid search with a successful
-    // embedding; pure FTS or fallback paths bypass filtering entirely. The
-    // gate-on-`min_relevance > 0.0` predicate continues to govern whether ANY
-    // floor is applied — when both knobs would be zero, we skip the work and
-    // log raw scores. Universal results consult `min_relevance_universal`
-    // (with inherit-from-`min_relevance` semantics); non-universal results
-    // continue to use `min_relevance`.
-    let universal_floor = config.search.effective_min_relevance_universal();
-    let apply_threshold = config.search.hybrid
-        && !embed_failed
-        && (config.search.min_relevance > 0.0 || universal_floor > 0.0);
-    let results: Vec<_> = if apply_threshold {
-        let before = results.len();
-        let filtered =
-            apply_relevance_thresholds(results, config.search.min_relevance, universal_floor);
-        lore_debug!(
-            "search: threshold min_relevance={:.4} universal_floor={:.4} \
-             filtered {} -> {}",
-            config.search.min_relevance,
-            universal_floor,
-            before,
-            filtered.len(),
-        );
-        for r in &filtered {
-            lore_debug!("  {:.4} {}", r.score, sanitize_for_log(&r.title));
+    let before = results.len();
+    let survivors = apply_relevance_gate(db, &config.search, query_embedding.as_deref(), results);
+    lore_debug!(
+        "search: gate min_similarity={:.4} min_similarity_universal={:.4} min_keyword={:.4} \
+         keyword_override={} embedded={} filtered {} -> {}",
+        config.search.min_similarity,
+        config.search.effective_min_similarity_universal(),
+        config.search.min_keyword,
+        config
+            .search
+            .keyword_override
+            .map_or_else(|| "none".to_string(), |o| format!("{o:.4}")),
+        query_embedding.is_some(),
+        before,
+        survivors.len(),
+    );
+    if query_embedding.is_some() {
+        for (r, similarity) in &survivors {
+            if let Some(s) = similarity {
+                lore_debug!("  {s:.4} {}", sanitize_for_log(&r.title));
+            }
         }
-        filtered
-    } else {
-        for r in &results {
-            lore_debug!("  {:.4} {}", r.score, sanitize_for_log(&r.title));
-        }
-        results
-    };
+    }
+    let results: Vec<_> = survivors.into_iter().map(|(r, _)| r).collect();
 
     // Partition to apply `top_k` to ranked non-universal rows only — universal
     // rows remain uncapped — then flatten with universal ordered first.
@@ -1428,6 +1465,10 @@ fn snapshot_search_config(config: &Config) -> trace::ConfigSnapshot {
         top_k: config.search.top_k,
         min_relevance: config.search.min_relevance,
         min_relevance_universal: config.search.effective_min_relevance_universal(),
+        min_similarity: config.search.min_similarity,
+        min_similarity_universal: config.search.effective_min_similarity_universal(),
+        min_keyword: config.search.min_keyword,
+        keyword_override: config.search.keyword_override,
         embedder_model: config.embedding_table().model().to_string(),
     }
 }
@@ -2114,101 +2155,129 @@ mod tests {
         );
     }
 
-    // -- apply_relevance_thresholds (U6) -------------------------------------
+    // -- relevance gate -----------------------------------------------------
 
-    /// Build a `SearchResult` with the given score and universal flag for
-    /// per-class threshold testing. Title/body/tags are immaterial; only
-    /// `score` and `is_universal` drive the filter branch.
-    fn make_scored_result(id: &str, score: f64, is_universal: bool) -> SearchResult {
-        SearchResult {
-            id: id.to_string(),
-            title: String::new(),
-            body: String::new(),
-            tags: if is_universal { "universal" } else { "" }.to_string(),
-            source_file: format!("{id}.md"),
-            heading_path: String::new(),
-            score,
-            is_universal,
-            applies_when_json: None,
-            language_json: None,
-            score_fts_fallback: None,
-            score_fts_structural: None,
-            score_vector: None,
+    fn gate_search(
+        min_similarity: f64,
+        universal: Option<f64>,
+        min_keyword: f64,
+        keyword_override: Option<f64>,
+    ) -> config::SearchConfig {
+        let mut search = Config::default_with("k".into(), "d".into(), "m").search;
+        search.min_similarity = min_similarity;
+        search.min_similarity_universal = universal;
+        search.min_keyword = min_keyword;
+        search.keyword_override = keyword_override;
+        search
+    }
+
+    #[test]
+    fn gate_ranked_chunk_passes_on_similarity_alone() {
+        let s = gate_search(0.5, None, 3.0, None);
+        assert!(gate_passes(&s, false, Some(0.6), None, true));
+        assert!(!gate_passes(&s, false, Some(0.4), Some(99.0), true));
+    }
+
+    #[test]
+    fn gate_similarity_bound_is_inclusive() {
+        let s = gate_search(0.5, None, 3.0, None);
+        assert!(gate_passes(&s, false, Some(0.5), None, true));
+        assert!(!gate_passes(&s, false, Some(0.499_999), None, true));
+    }
+
+    #[test]
+    fn gate_universal_floor_is_independent_and_falls_back() {
+        let separate = gate_search(0.5, Some(0.7), 3.0, None);
+        assert!(!gate_passes(&separate, true, Some(0.6), None, true));
+        assert!(gate_passes(&separate, true, Some(0.7), None, true));
+        assert!(gate_passes(&separate, false, Some(0.6), None, true));
+        let inherited = gate_search(0.5, None, 3.0, None);
+        assert!(gate_passes(&inherited, true, Some(0.5), None, true));
+        assert!(!gate_passes(&inherited, true, Some(0.49), None, true));
+    }
+
+    #[test]
+    fn gate_without_a_stored_vector_cannot_pass_on_similarity() {
+        let s = gate_search(0.0, None, 3.0, None);
+        assert!(!gate_passes(&s, false, None, Some(50.0), true));
+    }
+
+    #[test]
+    fn gate_keyword_override_admits_a_weak_match_when_set() {
+        let off = gate_search(0.5, None, 3.0, None);
+        let on = gate_search(0.5, None, 3.0, Some(8.0));
+        assert!(!gate_passes(&off, false, Some(0.1), Some(9.0), true));
+        assert!(gate_passes(&on, false, Some(0.1), Some(9.0), true));
+        assert!(gate_passes(&on, false, Some(0.1), Some(8.0), true));
+        assert!(!gate_passes(&on, false, Some(0.1), Some(7.99), true));
+        assert!(gate_passes(&on, true, Some(0.1), Some(9.0), true));
+        assert!(!gate_passes(&on, false, Some(0.1), None, true));
+    }
+
+    #[test]
+    fn gate_without_an_embedding_needs_keyword_strength_for_every_class() {
+        let s = gate_search(0.0, None, 3.0, Some(1.0));
+        for universal in [false, true] {
+            assert!(gate_passes(&s, universal, None, Some(3.0), false));
+            assert!(!gate_passes(&s, universal, None, Some(2.99), false));
+            assert!(!gate_passes(&s, universal, None, None, false));
         }
     }
 
     #[test]
-    fn thresholds_default_universal_floor_keeps_score_above_min_relevance() {
-        // Default config: universal_floor == min_relevance. A 0.65-scored
-        // universal result is retained at the 0.6 default floor.
-        let results = vec![make_scored_result("u1", 0.65, true)];
-        let kept = apply_relevance_thresholds(results, 0.6, 0.6);
-        assert_eq!(kept.len(), 1, "0.65 >= default 0.6 floor → keep");
+    fn keyword_strength_negates_bm25_from_whichever_branch_found_the_chunk() {
+        let mut r = make_search_result("a");
+        assert_eq!(keyword_strength(&r), None);
+        r.score_fts_fallback = Some(-4.5);
+        assert_eq!(keyword_strength(&r), Some(4.5));
+        r.score_fts_fallback = None;
+        r.score_fts_structural = Some(-2.0);
+        assert_eq!(keyword_strength(&r), Some(2.0));
     }
 
     #[test]
-    fn thresholds_raised_universal_floor_drops_universal_below_floor() {
-        // With min_relevance_universal = 0.7, a 0.65-scored universal
-        // result is dropped even though it is still above min_relevance.
-        let results = vec![make_scored_result("u1", 0.65, true)];
-        let kept = apply_relevance_thresholds(results, 0.6, 0.7);
-        assert!(
-            kept.is_empty(),
-            "raised universal floor must drop 0.65 universal result"
+    fn apply_gate_drops_a_candidate_with_no_stored_vector_unless_overridden() {
+        let db = crate::database::KnowledgeDB::open(std::path::Path::new(":memory:")).unwrap();
+        db.ensure_vector_table(3).unwrap();
+        db.insert_vectors(&[("stored".to_string(), vec![1.0, 0.0, 0.0])])
+            .unwrap();
+        let mut stored = make_search_result("stored");
+        stored.score_fts_fallback = Some(-1.0);
+        let mut bare = make_search_result("bare");
+        bare.score_fts_fallback = Some(-9.0);
+        let query = [1.0_f32, 0.0, 0.0];
+
+        let strict = gate_search(0.5, None, 3.0, None);
+        let kept = apply_relevance_gate(
+            &db,
+            &strict,
+            Some(&query),
+            vec![stored.clone(), bare.clone()],
         );
+        let ids: Vec<_> = kept.iter().map(|(r, _)| r.id.as_str()).collect();
+        assert_eq!(ids, ["stored"]);
+
+        let overridden = gate_search(0.5, None, 3.0, Some(8.0));
+        let kept = apply_relevance_gate(&db, &overridden, Some(&query), vec![stored, bare]);
+        let ids: Vec<_> = kept.iter().map(|(r, _)| r.id.as_str()).collect();
+        assert_eq!(ids, ["stored", "bare"]);
     }
 
     #[test]
-    fn thresholds_raised_universal_floor_keeps_non_universal_above_min_relevance() {
-        // The universal floor must NOT affect non-universal results.
-        // A 0.65-scored non-universal still fires when min_relevance = 0.6,
-        // regardless of how high the universal floor is set.
-        let results = vec![make_scored_result("nu1", 0.65, false)];
-        let kept = apply_relevance_thresholds(results, 0.6, 0.7);
+    fn apply_gate_on_an_index_without_a_vector_table_treats_vectors_as_absent() {
+        let db = crate::database::KnowledgeDB::open(std::path::Path::new(":memory:")).unwrap();
+        let mut r = make_search_result("a");
+        r.score_fts_fallback = Some(-9.0);
+        let query = [1.0_f32, 0.0, 0.0];
+
+        let strict = gate_search(0.0, None, 3.0, None);
+        assert!(apply_relevance_gate(&db, &strict, Some(&query), vec![r.clone()]).is_empty());
+
+        let overridden = gate_search(0.0, None, 3.0, Some(8.0));
         assert_eq!(
-            kept.len(),
-            1,
-            "non-universal result must use min_relevance, not universal floor"
+            apply_relevance_gate(&db, &overridden, Some(&query), vec![r]).len(),
+            1
         );
-    }
-
-    #[test]
-    fn thresholds_mixed_results_apply_per_class_floors() {
-        // Mixed batch: independent floors must filter per-class.
-        // min_relevance = 0.6, universal_floor = 0.7 →
-        //   * universal 0.65 dropped, universal 0.75 kept
-        //   * non-universal 0.55 dropped, non-universal 0.65 kept
-        let results = vec![
-            make_scored_result("u-low", 0.65, true),
-            make_scored_result("u-high", 0.75, true),
-            make_scored_result("nu-low", 0.55, false),
-            make_scored_result("nu-high", 0.65, false),
-        ];
-        let kept = apply_relevance_thresholds(results, 0.6, 0.7);
-        let ids: Vec<&str> = kept.iter().map(|r| r.id.as_str()).collect();
-        assert!(!ids.contains(&"u-low"), "0.65 universal below 0.7 floor");
-        assert!(ids.contains(&"u-high"), "0.75 universal above 0.7 floor");
-        assert!(
-            !ids.contains(&"nu-low"),
-            "0.55 non-universal below 0.6 floor"
-        );
-        assert!(
-            ids.contains(&"nu-high"),
-            "0.65 non-universal above 0.6 floor"
-        );
-        assert_eq!(kept.len(), 2);
-    }
-
-    #[test]
-    fn thresholds_score_at_floor_is_inclusive() {
-        // `>=` semantics: a score exactly at the floor is retained for both
-        // classes, matching the existing (pre-U6) min_relevance behaviour.
-        let results = vec![
-            make_scored_result("u-eq", 0.7, true),
-            make_scored_result("nu-eq", 0.6, false),
-        ];
-        let kept = apply_relevance_thresholds(results, 0.6, 0.7);
-        assert_eq!(kept.len(), 2, "scores at the floor are inclusive");
     }
 
     // -- skip_agent ----------------------------------------------------------

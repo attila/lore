@@ -27,6 +27,8 @@ model = "nomic-embed-text"
 hybrid = true
 top_k = 5
 min_relevance = 0.6
+min_similarity = 0.55
+min_keyword = 3.0
 
 [chunking]
 strategy = "heading"
@@ -82,20 +84,16 @@ of Ollama. A config needs either an `[ollama]` or an `[embedding]` table. With b
 
 ### `[search]` Section
 
-| Field                     | Type           | Default | Description                                                                                                                                                                                                                                                           |
-| ------------------------- | -------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hybrid`                  | bool           | `true`  | Enable hybrid search (FTS5 + vector via the embedding server). Set to `false` for FTS5-only search, which is faster but lacks semantic matching.                                                                                                                      |
-| `top_k`                   | usize          | `5`     | Number of top results to consider before sibling expansion and deduplication. Higher values inject more context per tool call.                                                                                                                                        |
-| `min_relevance`           | float          | `0.6`   | Minimum normalised score for a result to be injected. Applied only during hybrid search with successful embedding. Set to `0.0` to disable.                                                                                                                           |
-| `min_relevance_universal` | optional float | unset   | Per-tier score floor applied to universal-tagged patterns at PreToolUse search time. When unset, the effective universal floor inherits from `min_relevance`. Non-universal results continue to be filtered against `min_relevance` regardless of this field's value. |
-
-The `min_relevance_universal` knob exists for tuning universal-pattern relevance independently when
-dogfooding shows over-firing on queries with marginal topical relevance. It is the numerical
-complement to the [`applies_when`](pattern-authoring-guide.md#toolcommand-predicate-applies_when)
-predicate, which gates universal injection categorically by tool class and Bash command prefix.
-Reach for the predicate when the over-firing is on a structural axis (the pattern fires on Bash
-calls it has no business addressing). Reach for `min_relevance_universal` when the over-firing is on
-a relevance axis (the pattern fires on calls in its tool class but with weak topical overlap).
+| Field                      | Type           | Default | Description                                                                                                                                      |
+| -------------------------- | -------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hybrid`                   | bool           | `true`  | Enable hybrid search (FTS5 + vector via the embedding server). Set to `false` for FTS5-only search, which is faster but lacks semantic matching. |
+| `top_k`                    | usize          | `5`     | Number of top results to consider before sibling expansion and deduplication. Higher values inject more context per tool call.                   |
+| `min_relevance`            | float          | `0.6`   | Score floor for MCP `search_patterns` results. The hook and `lore search` use the gate keys below.                                               |
+| `min_relevance_universal`  | optional float | unset   | Unused; superseded by `min_similarity_universal`.                                                                                                |
+| `min_similarity`           | float          | `0.55`  | Hook gate: lowest cosine similarity between the query and a chunk's stored vector for the chunk to be injected.                                  |
+| `min_similarity_universal` | optional float | unset   | The same floor for universal chunks. Inherits `min_similarity`.                                                                                  |
+| `min_keyword`              | float          | `3.0`   | Hook gate without a query embedding: lowest keyword strength (negated BM25) a chunk needs, universal chunks included.                            |
+| `keyword_override`         | optional float | unset   | With a query embedding, a chunk whose keyword strength reaches this is injected whatever its similarity.                                         |
 
 ### `[chunking]` Section
 

@@ -34,7 +34,9 @@ fn setup_populated_env(dir: &Path) -> std::path::PathBuf {
     .unwrap();
 
     let db_path = dir.join("knowledge.db");
-    let config = Config::default_with(knowledge_dir.clone(), db_path, "nomic-embed-text");
+    let mut config = Config::default_with(knowledge_dir.clone(), db_path, "nomic-embed-text");
+    config.search.hybrid = false;
+    config.search.min_keyword = 0.0;
 
     let config_path = dir.join("lore.toml");
     config.save(&config_path).unwrap();
@@ -763,6 +765,7 @@ fn text_only_index(tmp: &Path) -> (Config, std::path::PathBuf) {
         "nomic-embed-text",
     );
     config.ollama.as_mut().unwrap().host = "http://127.0.0.1:1".to_string();
+    config.search.min_keyword = 0.0;
     let config_path = tmp.join("lore.toml");
     config.save(&config_path).unwrap();
 
@@ -1170,7 +1173,9 @@ fn search_json_includes_full_body() {
     .unwrap();
 
     let db_path = tmp.path().join("knowledge.db");
-    let config = Config::default_with(knowledge_dir.clone(), db_path, "nomic-embed-text");
+    let mut config = Config::default_with(knowledge_dir.clone(), db_path, "nomic-embed-text");
+    config.search.hybrid = false;
+    config.search.min_keyword = 0.0;
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
 

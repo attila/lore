@@ -29,6 +29,7 @@ model = "nomic-embed-text"
 hybrid = false
 top_k = 5
 min_relevance = 0.0
+min_keyword = 0.0
 
 [chunking]
 strategy = "heading"
@@ -2596,14 +2597,14 @@ fn hook_pre_tool_use_predicate_parse_error_logs_and_falls_through() {
 }
 
 // ---------------------------------------------------------------------------
-// T9 / T10: end-to-end coverage of `min_relevance_universal` at the hook layer
+// T9 / T10: end-to-end coverage of `min_similarity_universal` at the hook layer
 // ---------------------------------------------------------------------------
 
 /// Build a knowledge dir + DB + config that gives us full control over the
 /// search-side relevance numbers. The fixture seeds a single universal
 /// pattern + one Rust-conventions ranked pattern. Returns the temp dir,
 /// the `FakeEmbedder`, the DB path, and a writable `Config` so callers can
-/// dial `min_relevance` and `min_relevance_universal` to exercise the
+/// dial `min_similarity` and `min_similarity_universal` to exercise the
 /// effective-floor branches.
 fn setup_min_relevance_universal_env()
 -> (tempfile::TempDir, std::path::PathBuf, lore::config::Config) {
@@ -2633,59 +2634,56 @@ fn setup_min_relevance_universal_env()
 
     let mut config =
         lore::config::Config::default_with(dir.to_path_buf(), db_path.clone(), "nomic-embed-text");
-    // Disable hybrid so the threshold path is exercised on pure FTS scores.
-    // (The threshold gate fires only on hybrid; we want predictable scoring
-    // for the test, so leave hybrid on but with a FakeEmbedder that yields
-    // deterministic scores.)
+    // Hybrid stays on so the query has an embedding and the gate compares
+    // cosine similarity against the stored vectors; `FakeEmbedder` makes
+    // those deterministic.
     config.search.hybrid = true;
 
     (tmp, db_path, config)
 }
 
-/// T9: end-to-end coverage of `min_relevance_universal` through
-/// `search_with_threshold`. A universal pattern that scores between
-/// `min_relevance` and a configured `min_relevance_universal` of 0.7 must
-/// be filtered out at the search layer (long before the predicate filter
-/// runs).
+/// T9: end-to-end coverage of `min_similarity_universal` through
+/// `search_with_threshold`. A universal pattern whose similarity is below a
+/// configured `min_similarity_universal` must be filtered out at the search
+/// layer (long before the predicate filter runs).
 ///
-/// We can't easily pin a deterministic real score without standing up the
-/// real Ollama embedder. Instead we set both floors to a very high value
-/// (1.5) that cannot be reached by any `FakeEmbedder` + FTS hybrid score,
-/// then assert the universal pattern is dropped. With the floor at 0.0
-/// (default), the same pattern fires.
+/// We can't easily pin a deterministic real similarity without standing up
+/// the real Ollama embedder. Instead we set the universal floor to a value
+/// (1.5) that no cosine similarity can reach, then assert the universal
+/// pattern is dropped. With the floor at -1.0 the same pattern fires.
 #[test]
-fn hook_search_path_min_relevance_universal_filters_universal_above_score() {
+fn hook_search_path_min_similarity_universal_filters_universal_above_score() {
     let (_tmp, _db_path, mut config) = setup_min_relevance_universal_env();
     let embedder = FakeEmbedder::new();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
 
-    // Step 1: with floors at 0.0, the universal chunk is in the result set.
-    config.search.min_relevance = 0.0;
-    config.search.min_relevance_universal = None;
+    // Step 1: with floors at -1.0 (below any cosine), the universal chunk is in the result set.
+    config.search.min_similarity = -1.0;
+    config.search.min_similarity_universal = None;
     let (results_low, _) =
         lore::hook::search_with_threshold(&db, &embedder, &config, "gizmo widget review")
             .expect("search should succeed");
     assert!(
         results_low.iter().any(|r| r.source_file == "universal.md"),
-        "with floors at 0.0, universal pattern must surface: got {:?}",
+        "with floors at -1.0, universal pattern must surface: got {:?}",
         results_low
             .iter()
             .map(|r| &r.source_file)
             .collect::<Vec<_>>(),
     );
 
-    // Step 2: raise `min_relevance_universal` above any achievable score.
-    // The non-universal floor stays at 0.0, so non-universal hits would
+    // Step 2: raise `min_similarity_universal` above any achievable score.
+    // The non-universal floor stays at -1.0, so non-universal hits would
     // still surface (proving the filter is per-class). The universal hit
     // is filtered out by the raised universal floor.
-    config.search.min_relevance = 0.0;
-    config.search.min_relevance_universal = Some(1.5);
+    config.search.min_similarity = -1.0;
+    config.search.min_similarity_universal = Some(1.5);
     let (results_high, _) =
         lore::hook::search_with_threshold(&db, &embedder, &config, "gizmo widget review")
             .expect("search should succeed with raised universal floor");
     assert!(
         !results_high.iter().any(|r| r.source_file == "universal.md"),
-        "universal pattern must be filtered out when `min_relevance_universal` is above its score; got {:?}",
+        "universal pattern must be filtered out when `min_similarity_universal` is above its similarity; got {:?}",
         results_high
             .iter()
             .map(|r| &r.source_file)
@@ -2693,27 +2691,23 @@ fn hook_search_path_min_relevance_universal_filters_universal_above_score() {
     );
 }
 
-/// T10: AE6 (default-equals semantics) at the hook search layer. With
-/// default config (no `min_relevance_universal` override), the universal
-/// pattern fires; raising `min_relevance_universal` above its score
-/// filters it. Counterpart to T9 but exercising the inherit-from-
-/// `min_relevance` branch.
+/// T10: default-equals semantics at the hook search layer. With
+/// `min_similarity_universal` unset, the universal pattern is held to
+/// `min_similarity`; an explicit universal floor takes precedence over it.
+/// Counterpart to T9 but exercising the inherit-from-`min_similarity` branch.
 ///
-/// The plan's AE6 phrasing — "0.65 fires under default; 0.7 filters it" —
-/// presupposes a known scoring oracle we don't have without Ollama. We
-/// pin the contract behaviourally instead: with `min_relevance_universal`
-/// unset, the behaviour matches `min_relevance`. With it set above the
-/// achievable score, the universal pattern is filtered.
+/// A known scoring oracle needs Ollama, so the contract is pinned
+/// behaviourally with a floor no cosine similarity can reach.
 #[test]
-fn hook_search_path_min_relevance_universal_defaults_to_min_relevance() {
+fn hook_search_path_min_similarity_universal_defaults_to_min_similarity() {
     let (_tmp, _db_path, mut config) = setup_min_relevance_universal_env();
     let embedder = FakeEmbedder::new();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
 
-    // Both floors raised together via min_relevance only — universal floor
+    // Both floors raised together via min_similarity only — universal floor
     // inherits and filters the chunk.
-    config.search.min_relevance = 1.5;
-    config.search.min_relevance_universal = None;
+    config.search.min_similarity = 1.5;
+    config.search.min_similarity_universal = None;
     let (results_inherit, _) =
         lore::hook::search_with_threshold(&db, &embedder, &config, "gizmo widget review")
             .expect("search should succeed");
@@ -2721,7 +2715,7 @@ fn hook_search_path_min_relevance_universal_defaults_to_min_relevance() {
         !results_inherit
             .iter()
             .any(|r| r.source_file == "universal.md"),
-        "with default min_relevance_universal (None), universal must inherit min_relevance \
+        "with default min_similarity_universal (None), universal must inherit min_similarity \
          and be filtered above 1.5: got {:?}",
         results_inherit
             .iter()
@@ -2729,12 +2723,12 @@ fn hook_search_path_min_relevance_universal_defaults_to_min_relevance() {
             .collect::<Vec<_>>(),
     );
 
-    // Drop just the universal floor back to 0.0 via override. The
+    // Drop just the universal floor back to -1.0 via override. The
     // non-universal floor stays at 1.5, so any non-universal hit is
     // filtered, but the universal pattern surfaces — proves the override
     // takes precedence over the inherited value.
-    config.search.min_relevance = 1.5;
-    config.search.min_relevance_universal = Some(0.0);
+    config.search.min_similarity = 1.5;
+    config.search.min_similarity_universal = Some(-1.0);
     let (results_override, _) =
         lore::hook::search_with_threshold(&db, &embedder, &config, "gizmo widget review")
             .expect("search should succeed");
@@ -2742,8 +2736,8 @@ fn hook_search_path_min_relevance_universal_defaults_to_min_relevance() {
         results_override
             .iter()
             .any(|r| r.source_file == "universal.md"),
-        "explicit min_relevance_universal=0.0 override must allow universal pattern to surface \
-         even when min_relevance is high: got {:?}",
+        "explicit min_similarity_universal=-1.0 override must allow universal pattern to surface \
+         even when min_similarity is high: got {:?}",
         results_override
             .iter()
             .map(|r| &r.source_file)
@@ -2771,6 +2765,7 @@ model = "nomic-embed-text"
 hybrid = false
 top_k = 5
 min_relevance = 0.0
+min_keyword = 0.0
 
 [chunking]
 strategy = "heading"
@@ -3345,12 +3340,103 @@ fn index_built_with(
     assert_eq!(db.recorded_embedding_model().unwrap().is_some(), record);
     let mut config =
         lore::config::Config::default_with(dir.to_path_buf(), db_path, "nomic-embed-text");
-    config.search.min_relevance = 1.5;
+    config.search.min_similarity = 1.5;
+    config.search.min_keyword = 0.0;
     (tmp, db, config)
 }
 
 fn titles(results: &[lore::database::SearchResult]) -> Vec<&str> {
     results.iter().map(|r| r.title.as_str()).collect()
+}
+
+#[test]
+fn a_keyword_hit_with_low_similarity_does_not_inject_unless_keyword_override_admits_it() {
+    let (_tmp, db, mut config) = index_built_with(&FakeEmbedder::new(), true);
+    config.search.min_similarity = 0.5;
+    config.search.min_keyword = 0.0;
+
+    let (results, phases) = lore::hook::search_with_threshold(
+        &db,
+        &FakeEmbedder::new(),
+        &config,
+        "anyhow error propagation",
+    )
+    .unwrap();
+    assert!(results.is_empty(), "{:?}", titles(&results));
+    assert!(phases.search_vector_ms.is_some());
+
+    config.search.keyword_override = Some(0.0);
+    let (results, _) = lore::hook::search_with_threshold(
+        &db,
+        &FakeEmbedder::new(),
+        &config,
+        "anyhow error propagation",
+    )
+    .unwrap();
+    assert_eq!(titles(&results), ["Rust Conventions"]);
+}
+
+#[test]
+fn the_default_min_keyword_drops_a_weak_hit_when_the_query_has_no_embedding() {
+    let (_tmp, db, mut config) = index_built_with(&FakeEmbedder::new(), true);
+    config.search.hybrid = false;
+    config.search.min_keyword = lore::config::Config::default_with(
+        std::path::PathBuf::from("k"),
+        std::path::PathBuf::from("d"),
+        "m",
+    )
+    .search
+    .min_keyword;
+    assert!((config.search.min_keyword - 3.0).abs() < f64::EPSILON);
+
+    let (results, phases) =
+        lore::hook::search_with_threshold(&db, &FakeEmbedder::new(), &config, "anyhow").unwrap();
+    assert!(results.is_empty(), "{:?}", titles(&results));
+    assert!(phases.search_vector_ms.is_none());
+
+    config.search.min_keyword = 0.0;
+    let (results, _) =
+        lore::hook::search_with_threshold(&db, &FakeEmbedder::new(), &config, "anyhow").unwrap();
+    assert_eq!(titles(&results), ["Rust Conventions"]);
+}
+
+/// Embeds every input as the same unit vector, so every stored vector has
+/// cosine similarity 1 with every query.
+struct SameVectorEmbedder;
+
+impl lore::embeddings::Embedder for SameVectorEmbedder {
+    fn embed(&self, _input: &str) -> anyhow::Result<Vec<f32>> {
+        let mut v = vec![0.0; 768];
+        v[0] = 1.0;
+        Ok(v)
+    }
+
+    fn provider(&self) -> &'static str {
+        "ollama"
+    }
+
+    fn model(&self) -> &'static str {
+        "nomic-embed-text"
+    }
+}
+
+#[test]
+fn a_hit_whose_stored_vector_matches_the_query_injects_at_a_similarity_floor_of_one() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    seed_patterns(dir);
+    let db_path = dir.join("knowledge.db");
+    let db = KnowledgeDB::open(&db_path).unwrap();
+    db.init().unwrap();
+    ingest::ingest(&db, &SameVectorEmbedder, dir, "heading", &|_| {});
+    let mut config =
+        lore::config::Config::default_with(dir.to_path_buf(), db_path, "nomic-embed-text");
+    config.search.min_similarity = 1.0;
+
+    let (results, _) =
+        lore::hook::search_with_threshold(&db, &SameVectorEmbedder, &config, "anyhow").unwrap();
+
+    assert!(!results.is_empty());
 }
 
 #[test]

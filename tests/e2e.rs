@@ -782,7 +782,8 @@ fn search_error_propagation(db: &KnowledgeDB, dir: &Path) -> (Vec<String>, lore:
         dir.join("knowledge.db"),
         "nomic-embed-text",
     );
-    config.search.min_relevance = 1.5;
+    config.search.min_similarity = 1.5;
+    config.search.min_keyword = 0.0;
     let (results, phases) = lore::hook::search_with_threshold(
         db,
         &FakeEmbedder::new(),
@@ -1236,6 +1237,7 @@ fn search_json_writes_nothing_to_stderr_when_the_model_cannot_embed() {
         "nomic-embed-text",
     );
     config.ollama.as_mut().unwrap().host = "http://127.0.0.1:1".to_string();
+    config.search.min_keyword = 0.0;
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
     let config_arg = config_path.to_str().unwrap();

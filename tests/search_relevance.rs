@@ -151,6 +151,7 @@ fn setup_test_env() -> (tempfile::TempDir, Config, KnowledgeDB) {
     let mut config = Config::default_with(dir.to_path_buf(), db_path, "nomic-embed-text");
     config.search.hybrid = false;
     config.search.min_relevance = 0.0;
+    config.search.min_keyword = 0.0;
 
     (tmp, config, db)
 }

@@ -355,11 +355,11 @@ This carries a small first-tool-call delay. The predicated pattern becomes visib
 the first tool call that satisfies two conditions. The predicate must match, and the search pipeline
 must return at least one result. It is not visible earlier.
 
-By default, `min_relevance_universal` inherits from `min_relevance` and is `0.6`. Combined with the
-search-overfetch and universal-no-truncate behaviour in `search_with_threshold`, this is the
-realistic case. If you raise `min_relevance_universal` high enough to filter weak-keyword universals
-out, predicated patterns can be deferred across multiple tool calls. That is the cost of a strict
-universal floor, and it applies to every universal, not only predicated ones.
+By default, `min_similarity_universal` inherits `min_similarity` (see the
+[`[search]` section](configuration.md#search-section)). Without a query embedding, `min_keyword`
+decides for universals. Raising `min_similarity_universal` high enough to filter weak-keyword
+universals can defer predicated patterns across multiple tool calls. That is the cost of a strict
+universal floor, and it applies to every universal.
 
 ### Smart-prefix matcher behaviour
 
@@ -483,8 +483,8 @@ applies_when:
 ---
 ```
 
-For tuning the relevance floor on universal patterns independently of `min_relevance`, see
-[`min_relevance_universal`](configuration.md#search-section) in the configuration reference. The
+For tuning the relevance floor on universal patterns independently of ranked ones, see
+[`min_similarity_universal`](configuration.md#search-section) in the configuration reference. The
 predicate (`applies_when`) is the categorical complement to that numerical floor.
 
 ## Pattern language declaration
