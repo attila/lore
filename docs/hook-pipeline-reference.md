@@ -75,15 +75,15 @@ hook:
 4. **Predicate filter.** For every universal chunk that carries an `applies_when` predicate, the
    filter evaluates the predicate against the current call. Suppressed chunks are dropped from the
    `Vec<SearchResult>` before deduplication runs. They bypass the deduplication file entirely on
-   both the read and the write side. This preserves the per-call (not per-session) suppression
-   invariant: a later call whose tool/command does match the predicate still injects the pattern.
-   Universal chunks without a predicate, and all non-universal chunks, pass through unchanged. See
+   both the read and the write side. A later call whose tool/command does match the predicate still
+   injects the pattern. Universal chunks without a predicate, and all non-universal chunks, pass
+   through unchanged. See
    [`applies_when`](pattern-authoring-guide.md#toolcommand-predicate-applies_when) in the pattern
    authoring guide for the predicate's authoring surface and semantics.
-5. Routes the surviving slice through deduplication. Universal chunks bypass the read-side
-   `seen.contains` check so they re-inject on every relevant tool call; non-universal chunks are
-   filtered as before. Every surfaced chunk (universal or not) is appended to the deduplication file
-   so it remains a faithful injection log.
+5. Routes the surviving slice through deduplication. Universal chunks without a predicate bypass the
+   read-side `seen.contains` check so they re-inject on every relevant tool call. Predicated
+   universal chunks and non-universal chunks are filtered against the current store's entries. Every
+   surfaced chunk is appended to the deduplication file so it remains a faithful injection log.
 6. **Trace write.** The hook writes a trace record when `Config::trace_enabled()` is true (either
    `[trace] enabled = true` in `lore.toml`, or `LORE_TRACE=1` in the env). It appends one JSON Lines
    record to `$XDG_STATE_HOME/lore/traces/<session-id>.jsonl`, capturing the call context, query,
@@ -198,8 +198,9 @@ that waste context window space.
 1. **SessionStart** creates or truncates the deduplication file at
    `lore-session-{fnv1a_hash(session_id)}` in the system temporary directory (`$TMPDIR` on macOS,
    typically `/tmp` on Linux)
-2. **PreToolUse** reads the file to check which chunk IDs have been injected, filters them from the
-   current results, then appends the IDs injected in this call
+2. **PreToolUse** reads the file to check which chunk IDs have been injected for the current store
+   (each entry is a store hash and a chunk ID), filters them from the current results, then appends
+   the entries injected in this call. Universal chunks without a predicate are never filtered
 3. **PostCompact** truncates the file, allowing all patterns to be re-injected after context
    compression
 

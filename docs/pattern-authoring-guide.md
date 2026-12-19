@@ -248,14 +248,14 @@ A pattern tagged `universal` opts into lore's always-on injection tier. Its full
 every `SessionStart` (and re-emitted at every `PostCompact`) under a dedicated
 `## Pinned
 conventions` section. It also bypasses the `PreToolUse` deduplication filter, so it
-re-injects on every relevant tool call instead of being suppressed after the first appearance. The
-relevance gate stays intact: the pattern still has to match the agent's tool call to inject.
+re-injects on every relevant tool call, unless it carries an `applies_when` predicate (see below).
+The relevance gate stays intact: the pattern still has to match the agent's tool call to inject.
 
 When a universal pattern carries an `applies_when` predicate (see the next section), the
 SessionStart and PostCompact pinning step is skipped. A predicate-bearing pattern has implicitly
 declared itself conditionally relevant, and pinning it at session start would contradict its own
-scope. Such patterns still re-inject on every matching `PreToolUse` call via the predicate path;
-they are deferred until needed rather than pinned upfront.
+scope. Such patterns inject on their first matching `PreToolUse` call in a session, and again after
+compaction; they are deferred until needed rather than pinned upfront.
 
 The header in the SessionStart payload reads `## Pinned conventions` rather than
 `## Universal
@@ -301,7 +301,8 @@ the same mechanism: the `tags:` value is `universal`; the section header is `## 
 A `universal` tag opts a pattern into always-on injection, but always-on can mean too-on. A workflow
 pattern about `git push` re-injects on every `Bash` call, including `ls`, `wc -l`, and `grep` where
 its content has no relevance. The `applies_when` predicate gates re-injection on tool class and Bash
-command prefix. A universal pattern then fires only when the call is relevant to it.
+command prefix. A universal pattern then fires only when the call is relevant to it, and only once
+per session.
 
 The predicate is whole-file: it lives in the pattern's frontmatter, and every chunk of the pattern
 shares it. There are no per-section predicates.
@@ -321,7 +322,7 @@ applies_when:
 ```
 
 Both keys are optional, and `applies_when` itself is optional. A universal pattern without
-`applies_when` continues to fire on every relevant call, exactly as before: the predicate is opt-in.
+`applies_when` fires on every relevant call: the predicate is opt-in.
 
 ### Available keys
 
@@ -347,8 +348,8 @@ re-emit, which shares the same code path.
 
 The reasoning is symmetrical to the predicate's own declaration: a pattern with a predicate is
 conditionally relevant. Pinning it unconditionally at session start would contradict that scope.
-Predicated universals are therefore deferred to their PreToolUse path and re-inject on every
-matching tool call, as the predicate specifies. They do not also pin at session start.
+Predicated universals are therefore deferred to their PreToolUse path and inject on the first
+matching tool call of a session, and again after compaction. They do not also pin at session start.
 
 This carries a small first-tool-call delay. The predicated pattern becomes visible to the agent on
 the first tool call that satisfies two conditions. The predicate must match, and the search pipeline

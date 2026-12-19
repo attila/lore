@@ -147,9 +147,9 @@ patterns before edits, a `/search` skill for on-demand queries, and a `/coverage
 hook's own query extraction against synthetic tool calls.
 
 Patterns whose `tags:` frontmatter list contains `universal` opt into an always-on tier. Lore emits
-these in full at every SessionStart. It re-injects them on every relevant tool call, for
-process-level conventions like push discipline that need continuous reinforcement. See the "When to
-use the universal tag" section in the pattern authoring guide.
+these in full at every SessionStart. It re-injects those without an `applies_when` predicate on
+every relevant tool call, for process-level conventions like push discipline that need continuous
+reinforcement. See the "When to use the universal tag" section in the pattern authoring guide.
 
 ## Commands
 

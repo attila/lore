@@ -308,17 +308,17 @@ choice that are valuable in the same context.
 
 ## Session Deduplication
 
-To prevent the same pattern from being injected more than once within a session, lore maintains a
-per-session deduplication file named `lore-session-{hash}`. This file lives in the system temporary
-directory (`$TMPDIR` on macOS, `/tmp` on Linux by default). `{hash}` is a 16-character
-Fowler-Noll-Vo (FNV) hash, the FNV-1a variant, of the session ID.
+Lore avoids repeat injection with a per-session deduplication file named `lore-session-{hash}`, with
+entries keyed by store and chunk. It lives in the system temporary directory (`$TMPDIR` on macOS,
+`/tmp` on Linux). `{hash}` is a 16-character Fowler-Noll-Vo (FNV) hash, the FNV-1a variant, of the
+session ID. Universal patterns without an `applies_when` predicate are exempt.
 
 The deduplication lifecycle:
 
 | Event        | Action                                                                 |
 | ------------ | ---------------------------------------------------------------------- |
 | SessionStart | Create or truncate the deduplication file                              |
-| PreToolUse   | Read existing IDs, filter results, append new IDs                      |
+| PreToolUse   | Read store IDs, filter results, append new IDs                         |
 | PostCompact  | Truncate the deduplication file (context was compressed, so re-inject) |
 
 The read-filter-write sequence is protected by an exclusive advisory file lock (`fd-lock`) to
