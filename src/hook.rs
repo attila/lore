@@ -281,8 +281,7 @@ fn handle_pre_tool_use(
     // 3. Engine query extraction. The components shape — (inferred
     //    languages, cleaned enrichment terms) — feeds the U5 structural
     //    retrieval gate directly; we still assemble a legacy FTS string
-    //    so the embedding model and the debug log see the same shape
-    //    they always have.
+    //    that feeds the keyword search and the debug log, never the embedder.
     let t_query = std::time::Instant::now();
     let extracted = engine::extract_query(&cc);
     let query_extract_ms = elapsed_ms(t_query);
@@ -611,8 +610,10 @@ fn handle_post_tool_use(
     }
 
     let query = cleaned.join(" OR ");
+    let embed_text = cleaned.join(" ");
     lore_debug!("PostToolUse: error query: {query}");
-    let (results, phases) = search_with_threshold(db, embedder, config, &query)?;
+    let (results, phases) =
+        search_pipeline(db, embedder, config, &query, &embed_text, &[], &[], true)?;
 
     if results.is_empty() {
         lore_debug!("PostToolUse: no results for error query");
@@ -686,7 +687,7 @@ pub fn search_with_threshold(
     config: &Config,
     query: &str,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    search_pipeline(db, embedder, config, query, &[], &[], true)
+    search_pipeline(db, embedder, config, query, query, &[], &[], true)
 }
 
 /// [`search_with_threshold`] without the mismatch and embedding-failure
@@ -697,7 +698,7 @@ pub fn search_with_threshold_quiet(
     config: &Config,
     query: &str,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    search_pipeline(db, embedder, config, query, &[], &[], false)
+    search_pipeline(db, embedder, config, query, query, &[], &[], false)
 }
 
 /// U5-aware variant of [`search_with_threshold`] that passes an
@@ -710,9 +711,10 @@ pub fn search_with_threshold_quiet(
 /// When `inferred_langs` is empty the structural FTS branch is
 /// skipped and the vector path's filter becomes a no-op — semantics
 /// match today's unrestricted retrieval per R11. The `query` argument
-/// is the pre-assembled FTS5 query string (used for embedding and for
-/// the unrestricted hybrid path), while `cleaned_terms` is the
-/// matching term list the structural branches consume directly.
+/// is the pre-assembled FTS5 query string (used for the unrestricted hybrid
+/// path; the embedder gets `inferred_langs` then `cleaned_terms`, joined by
+/// spaces), while `cleaned_terms` is the matching term list the structural
+/// branches consume directly.
 #[allow(clippy::too_many_arguments)]
 pub fn search_with_threshold_gated(
     db: &KnowledgeDB,
@@ -722,11 +724,23 @@ pub fn search_with_threshold_gated(
     cleaned_terms: &[String],
     inferred_langs: &[String],
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
+    let embed_text = inferred_langs
+        .iter()
+        .chain(cleaned_terms)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let embed_text = if embed_text.is_empty() {
+        query
+    } else {
+        &embed_text
+    };
     search_pipeline(
         db,
         embedder,
         config,
         query,
+        embed_text,
         cleaned_terms,
         inferred_langs,
         true,
@@ -742,7 +756,7 @@ pub fn search_with_threshold_gated(
 fn query_vector(
     db: &KnowledgeDB,
     embedder: &dyn Embedder,
-    query: &str,
+    embed_text: &str,
     warn_on_mismatch: bool,
     phases: &mut trace::Phases,
 ) -> Option<Vec<f32>> {
@@ -766,8 +780,9 @@ fn query_vector(
         return None;
     }
 
+    lore_debug!("search: embed text={embed_text:?}");
     let t_embed = std::time::Instant::now();
-    let outcome = embedder.embed(query);
+    let outcome = embedder.embed(embed_text);
     phases.embedding_ms = Some(elapsed_ms(t_embed));
     let v = match outcome {
         Ok(v) => v,
@@ -796,6 +811,7 @@ fn search_pipeline(
     embedder: &dyn Embedder,
     config: &Config,
     query: &str,
+    embed_text: &str,
     cleaned_terms: &[String],
     inferred_langs: &[String],
     warn_on_mismatch: bool,
@@ -812,7 +828,7 @@ fn search_pipeline(
 
     let mut phases = trace::Phases::default();
     let query_embedding = if config.search.hybrid {
-        query_vector(db, embedder, query, warn_on_mismatch, &mut phases)
+        query_vector(db, embedder, embed_text, warn_on_mismatch, &mut phases)
     } else {
         None
     };
