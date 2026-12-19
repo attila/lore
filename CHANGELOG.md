@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Hook searches inject a pattern only when its stored vector is similar enough to the query, or,
   with no embedding, its keyword match is strong enough, replacing the cut on the rank-based
   `min_relevance` score with the new `[search]` keys `min_similarity`, `min_similarity_universal`,
-  `min_keyword` and `keyword_override`. (#N)
+  `min_keyword` and `keyword_override`. (#90)
 
 ### Fixed
 
