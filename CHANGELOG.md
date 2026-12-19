@@ -14,10 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Embed each chunk under its file's title instead of its own heading, so a generic heading such as
   `Trigger` no longer makes unrelated files look alike; existing indexes must be rebuilt once with
   `lore ingest --force`. (#91)
-- Hook searches inject a pattern only when its stored vector is similar enough to the query, or,
-  with no embedding, its keyword match is strong enough, replacing the cut on the rank-based
-  `min_relevance` score with the new `[search]` keys `min_similarity`, `min_similarity_universal`,
-  `min_keyword` and `keyword_override`. (#90)
+- Hook and `lore search` results keep a pattern only when its stored vector is similar enough to the
+  query, or, with no embedding, its keyword match is strong enough, replacing the cut on the
+  rank-based `min_relevance` score with the new `[search]` keys `min_similarity`,
+  `min_similarity_universal`, `min_keyword` and `keyword_override`. (#90)
 
 ### Fixed
 
