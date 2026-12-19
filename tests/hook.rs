@@ -3504,7 +3504,7 @@ impl lore::embeddings::Embedder for RecordingEmbedder {
 }
 
 #[test]
-fn gated_search_embeds_cleaned_terms_without_language_names() {
+fn gated_search_embeds_language_names_before_cleaned_terms() {
     let (_tmp, _db_path, config) = setup_min_relevance_universal_env();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
     let embedder = RecordingEmbedder::new();
@@ -3525,7 +3525,7 @@ fn gated_search_embeds_cleaned_terms_without_language_names() {
         &langs,
     )
     .expect("search should succeed");
-    assert_eq!(embedder.seen(), ["a b c"]);
+    assert_eq!(embedder.seen(), ["rust a b c"]);
 }
 
 #[test]

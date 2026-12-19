@@ -712,9 +712,9 @@ pub fn search_with_threshold_quiet(
 /// skipped and the vector path's filter becomes a no-op — semantics
 /// match today's unrestricted retrieval per R11. The `query` argument
 /// is the pre-assembled FTS5 query string (used for the unrestricted hybrid
-/// path; the embedder gets `cleaned_terms` joined by spaces), while
-/// `cleaned_terms` is the matching term list the structural branches
-/// consume directly.
+/// path; the embedder gets `inferred_langs` then `cleaned_terms`, joined by
+/// spaces), while `cleaned_terms` is the matching term list the structural
+/// branches consume directly.
 #[allow(clippy::too_many_arguments)]
 pub fn search_with_threshold_gated(
     db: &KnowledgeDB,
@@ -724,7 +724,12 @@ pub fn search_with_threshold_gated(
     cleaned_terms: &[String],
     inferred_langs: &[String],
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    let embed_text = cleaned_terms.join(" ");
+    let embed_text = inferred_langs
+        .iter()
+        .chain(cleaned_terms)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
     let embed_text = if embed_text.is_empty() {
         query
     } else {
