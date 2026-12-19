@@ -210,8 +210,7 @@ structured queries such as `rust AND (validate OR email)`.
 
 Hybrid mode embeds the query. Before a tool runs, hooks embed inferred languages and extracted terms
 as plain words; after, only error terms. `lore search` and the Model Context Protocol server embed
-it verbatim. Euclidean distance compares the vector with patterns; unit length matches cosine
-similarity.
+it verbatim. Euclidean distance compares the vector with patterns; unit length gives cosine ranking.
 
 The embedding text for each chunk is constructed as: `{title}\n{tags}\n{body}`. This means tags and
 titles contribute to semantic similarity, not only lexical matching.
