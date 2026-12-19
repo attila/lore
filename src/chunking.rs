@@ -415,7 +415,7 @@ pub fn pattern_row_from(content: &str, source_file: &str, chunks: &[Chunk]) -> P
     let tags = chunks.first().map_or_else(String::new, |c| c.tags.clone());
     let applies_when_json = chunks.first().and_then(|c| c.applies_when_json.clone());
     let language_json = chunks.first().and_then(|c| c.language_json.clone());
-    let title = extract_title(content).unwrap_or_else(|| file_stem(source_file));
+    let title = file_title(content, source_file);
     let raw_body = strip_frontmatter(content).trim().to_string();
     let content_hash = format!("{:016x}", fnv1a(content.as_bytes()));
     PatternRow {
@@ -427,6 +427,24 @@ pub fn pattern_row_from(content: &str, source_file: &str, chunks: &[Chunk]) -> P
         content_hash,
         applies_when_json,
         language_json,
+    }
+}
+
+/// The title of a whole file: its first `# ` heading, else the file name
+/// without its extension.
+pub fn file_title(content: &str, source_file: &str) -> String {
+    extract_title(content).unwrap_or_else(|| file_stem(source_file))
+}
+
+/// A chunk body without its leading heading line and the blank lines after
+/// it. A chunk that starts before the first heading has none and comes back
+/// unchanged.
+pub fn body_without_heading(body: &str) -> &str {
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    if parse_heading(first).is_some() {
+        rest.trim_start_matches('\n')
+    } else {
+        body
     }
 }
 
