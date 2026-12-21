@@ -382,10 +382,9 @@ less; widen it to retain more history for analysis.
 ### Privacy Posture
 
 Default capture stores tool name, command head, file path, description, query, candidate ids with
-pre-fusion scores, and per-phase duration breakdown. `include_full_command` and
-`include_transcript_tail` are explicit opt-ins that capture more sensitive content and surface as
-_privacy-sensitive_ warnings in `lore status` and the MCP `lore_status` `trace.capture.warnings`
-array.
+their scores, and per-phase duration breakdown. `include_full_command` and `include_transcript_tail`
+are explicit opt-ins that capture more sensitive content and surface as _privacy-sensitive_ warnings
+in `lore status` and the MCP `lore_status` `trace.capture.warnings` array.
 
 ### Trace Directory Location
 

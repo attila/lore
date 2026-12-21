@@ -2835,7 +2835,7 @@ fn hook_session_start_writes_trace_when_enabled() {
     assert_eq!(lines.len(), 1, "expected 1 trace line, got {lines:?}");
     assert_eq!(lines[0]["event"], "SessionStart");
     assert_eq!(lines[0]["agent"], "claude-code");
-    assert_eq!(lines[0]["schema_version"], 1);
+    assert_eq!(lines[0]["schema_version"], 2);
     assert!(
         lines[0]["config"]["trace_enabled"]
             .as_bool()
@@ -3101,7 +3101,7 @@ fn cli_trace_why_json_round_trips_each_line_as_a_trace_record() {
             parsed["event"].is_string(),
             "each record must carry an `event` tag, got: {parsed}"
         );
-        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["schema_version"], 2);
     }
 
     // Empty session: zero stdout lines (not a JSON array literal).
@@ -3156,7 +3156,7 @@ fn hook_post_compact_writes_trace() {
         .expect("expected a PostCompact trace record");
     assert_eq!(rec["agent"], "claude-code");
     assert_eq!(rec["session_id"], "trace-post-compact");
-    assert_eq!(rec["schema_version"], 1);
+    assert_eq!(rec["schema_version"], 2);
 }
 
 #[test]
@@ -3632,4 +3632,359 @@ fn post_tool_use_embeds_error_terms_as_plain_words() {
     let seen = embedder.seen();
     assert_eq!(seen.len(), 1, "one embed call expected: {seen:?}");
     assert_eq!(seen[0], "borrowed value missing lifetime");
+}
+
+// ---------------------------------------------------------------------------
+// Trace schema 2: per-candidate scores and drop reasons, driven in-process.
+// ---------------------------------------------------------------------------
+
+/// Embeds text containing `marker-below` orthogonally to everything else, so
+/// the query is at cosine 1 to every stored vector except those chunks, and
+/// refuses text containing `marker-novector`, leaving that chunk unindexed.
+struct ScriptedEmbedder;
+
+impl lore::embeddings::Embedder for ScriptedEmbedder {
+    fn embed(&self, input: &str) -> anyhow::Result<Vec<f32>> {
+        if input.contains("marker-novector") {
+            anyhow::bail!("no vector for this chunk");
+        }
+        if input.contains("marker-below") {
+            Ok(vec![0.0, 1.0, 0.0, 0.0])
+        } else {
+            Ok(vec![1.0, 0.0, 0.0, 0.0])
+        }
+    }
+
+    fn provider(&self) -> &'static str {
+        "ollama"
+    }
+
+    fn model(&self) -> &'static str {
+        "nomic-embed-text"
+    }
+}
+
+/// Fails every query embedding but reports the model `FakeEmbedder` indexed with.
+struct FailingEmbedder(FakeEmbedder);
+
+impl lore::embeddings::Embedder for FailingEmbedder {
+    fn embed(&self, _input: &str) -> anyhow::Result<Vec<f32>> {
+        anyhow::bail!("embedding service unavailable")
+    }
+
+    fn provider(&self) -> &str {
+        self.0.provider()
+    }
+
+    fn model(&self) -> &str {
+        self.0.model()
+    }
+}
+
+fn traced_config(dir: &Path, hybrid: bool) -> lore::config::Config {
+    let mut config = lore::config::Config::default_with(
+        dir.to_path_buf(),
+        dir.join("knowledge.db"),
+        "nomic-embed-text",
+    );
+    config.trace.enabled = true;
+    config.search.hybrid = hybrid;
+    config.search.top_k = 1;
+    config.search.min_similarity = 0.5;
+    config.search.min_keyword = 0.0;
+    config
+}
+
+fn run_hook_in_process(
+    config: &lore::config::Config,
+    embedder: &dyn lore::embeddings::Embedder,
+    trace_dir: &Path,
+    input: &serde_json::Value,
+) {
+    let db = KnowledgeDB::open(&config.database).unwrap();
+    let input: lore::hook::HookInput = serde_json::from_value(input.clone()).unwrap();
+    temp_env::with_var("LORE_TRACE_DIR", Some(trace_dir), || {
+        lore::hook::handle_hook(&input, &db, embedder, config).unwrap();
+    });
+}
+
+fn last_pre_tool_use(trace_dir: &Path, session_id: &str) -> serde_json::Value {
+    read_trace_lines(trace_dir, session_id)
+        .into_iter()
+        .rfind(|l| l["event"] == "PreToolUse")
+        .expect("expected a PreToolUse trace record")
+}
+
+fn row<'a>(rec: &'a serde_json::Value, source_file: &str) -> &'a serde_json::Value {
+    let rows: Vec<_> = rec["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["source_file"] == source_file)
+        .collect();
+    assert_eq!(rows.len(), 1, "expected one row for {source_file}: {rec}");
+    rows[0]
+}
+
+/// Removes a file on drop, so a panicking assert still cleans up.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn hook_trace_records_gate_top_k_predicate_and_dedup_outcomes() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let write = |name: &str, body: &str| fs::write(dir.join(name), body).unwrap();
+    write(
+        "alpha.md",
+        "# Alpha Hit\n\nWget gizmo widget review. Wget gizmo widget review. marker-hit-one.\n",
+    );
+    write(
+        "beta.md",
+        "# Beta Hit\n\nGizmo widget review. marker-hit-two.\n",
+    );
+    write(
+        "gamma.md",
+        "# Gamma Low\n\nGizmo widget review. marker-below.\n",
+    );
+    write(
+        "git.md",
+        "---\ntags: [universal]\napplies_when:\n  bash_command_starts_with: [git]\n---\n\n\
+         # Git Hit\n\nGizmo widget review. marker-hit-three.\n\n\
+         # Git Sibling\n\nNothing shared with the query. marker-novector.\n",
+    );
+    let db_path = dir.join("knowledge.db");
+    {
+        let db = KnowledgeDB::open(&db_path).unwrap();
+        db.init().unwrap();
+        db.ensure_vector_table(4).unwrap();
+        ingest::ingest(&db, &ScriptedEmbedder, dir, "heading", &|_| {});
+    }
+    let config = traced_config(dir, true);
+    let trace_dir = dir.join("traces");
+    let session_id = format!("trace-schema2-{}", std::process::id());
+
+    run_hook_in_process(
+        &config,
+        &ScriptedEmbedder,
+        &trace_dir,
+        &serde_json::json!({"hook_event_name": "SessionStart", "session_id": session_id}),
+    );
+    let call = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": session_id,
+        "tool_name": "Bash",
+        "tool_input": {"command": "wget gizmo widget review"},
+    });
+    let _cleanup = RemoveOnDrop(lore::hook::dedup_file_path(&session_id));
+    run_hook_in_process(&config, &ScriptedEmbedder, &trace_dir, &call);
+    run_hook_in_process(&config, &ScriptedEmbedder, &trace_dir, &call);
+    let rec = last_pre_tool_use(&trace_dir, &session_id);
+
+    assert_eq!(rec["schema_version"], 2);
+    assert_eq!(rec["ollama"]["embedding_succeeded"], true);
+    assert_eq!(rec["ollama"]["embedding_dims"], 4);
+
+    let below = row(&rec, "gamma.md");
+    assert_eq!(below["above_threshold"], false, "{rec}");
+    assert!(below["similarity"].as_f64().unwrap().abs() < 1e-6, "{rec}");
+    assert_eq!(below["predicate_outcome"], "not_evaluated");
+
+    let kept = row(&rec, "alpha.md");
+    let cut = row(&rec, "beta.md");
+    assert_eq!(cut["cut_by_top_k"], true, "{rec}");
+    assert_eq!(cut["above_threshold"], true);
+    assert_eq!(cut["deduped"], false);
+    assert_eq!(kept["cut_by_top_k"], false, "{rec}");
+    assert_eq!(
+        kept["deduped"], true,
+        "second call re-sees the chunk call one injected: {rec}"
+    );
+    assert!((kept["similarity"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+
+    let suppressed: Vec<_> = rec["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["source_file"] == "git.md")
+        .collect();
+    assert_eq!(
+        suppressed.len(),
+        2,
+        "scored hit and unscored sibling: {rec}"
+    );
+    for c in &suppressed {
+        assert_eq!(c["predicate_outcome"], "suppressed", "{rec}");
+        assert_eq!(c["deduped"], false);
+    }
+    assert!(
+        suppressed.iter().any(|c| c.get("similarity").is_none()),
+        "the sibling row carries no gate scores: {rec}"
+    );
+    assert_eq!(rec["injected"].as_array().unwrap().len(), 0, "{rec}");
+}
+
+fn single_pattern_env() -> (tempfile::TempDir, lore::config::Config) {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("one.md"), "# One\n\nGizmo widget review.\n").unwrap();
+    let embedder = FakeEmbedder::new();
+    let db = open_db(dir, embedder.dimensions());
+    ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
+    let config = traced_config(dir, true);
+    (tmp, config)
+}
+
+fn bash_call(session_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": session_id,
+        "tool_name": "Bash",
+        "tool_input": {"command": "wget gizmo widget review"},
+    })
+}
+
+#[test]
+fn hook_trace_has_no_embedding_state_when_hybrid_search_is_off() {
+    let (tmp, mut config) = single_pattern_env();
+    config.search.hybrid = false;
+    let trace_dir = tmp.path().join("traces");
+    run_hook_in_process(
+        &config,
+        &FakeEmbedder::new(),
+        &trace_dir,
+        &bash_call("trace-no-hybrid"),
+    );
+
+    let rec = last_pre_tool_use(&trace_dir, "trace-no-hybrid");
+    assert!(
+        rec.get("ollama").is_none_or(serde_json::Value::is_null),
+        "{rec}"
+    );
+}
+
+#[test]
+fn hook_trace_records_a_failed_embedding() {
+    let (tmp, config) = single_pattern_env();
+    let trace_dir = tmp.path().join("traces");
+    run_hook_in_process(
+        &config,
+        &FailingEmbedder(FakeEmbedder::new()),
+        &trace_dir,
+        &bash_call("trace-embed-fail"),
+    );
+
+    let rec = last_pre_tool_use(&trace_dir, "trace-embed-fail");
+    assert_eq!(rec["ollama"]["embedding_succeeded"], false, "{rec}");
+    assert!(
+        rec["ollama"]
+            .get("embedding_dims")
+            .is_none_or(serde_json::Value::is_null)
+    );
+}
+
+fn scripted_env(files: &[(&str, &str)]) -> (tempfile::TempDir, lore::config::Config) {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    for (name, body) in files {
+        fs::write(dir.join(name), body).unwrap();
+    }
+    let db = KnowledgeDB::open(&dir.join("knowledge.db")).unwrap();
+    db.init().unwrap();
+    db.ensure_vector_table(4).unwrap();
+    ingest::ingest(&db, &ScriptedEmbedder, dir, "heading", &|_| {});
+    let config = traced_config(dir, true);
+    (tmp, config)
+}
+
+fn post_tool_use_call(session_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": session_id,
+        "tool_name": "Bash",
+        "tool_input": {"command": "cargo build"},
+        "tool_response": {"exit_code": 1, "stderr": "gizmo widget review"},
+    })
+}
+
+fn post_tool_use_records(trace_dir: &Path, session_id: &str) -> Vec<serde_json::Value> {
+    read_trace_lines(trace_dir, session_id)
+        .into_iter()
+        .filter(|l| l["event"] == "PostToolUse")
+        .collect()
+}
+
+#[test]
+fn post_tool_use_trace_rows_carry_gate_scores() {
+    let (tmp, config) = scripted_env(&[
+        (
+            "alpha.md",
+            "# Alpha Hit\n\nGizmo widget review. marker-hit-one.\n",
+        ),
+        (
+            "gamma.md",
+            "# Gamma Low\n\nGizmo widget review. marker-below.\n",
+        ),
+    ]);
+    let trace_dir = tmp.path().join("traces");
+    run_hook_in_process(
+        &config,
+        &ScriptedEmbedder,
+        &trace_dir,
+        &post_tool_use_call("trace-post-scores"),
+    );
+
+    let recs = post_tool_use_records(&trace_dir, "trace-post-scores");
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    let rec = &recs[0];
+    let hit = row(rec, "alpha.md");
+    assert_eq!(hit["above_threshold"], true, "{rec}");
+    assert!((hit["similarity"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    assert_eq!(hit["predicate_outcome"], "not_evaluated");
+    let low = row(rec, "gamma.md");
+    assert_eq!(low["above_threshold"], false, "{rec}");
+    assert!(low["similarity"].as_f64().unwrap().abs() < 1e-6);
+    assert_eq!(low["predicate_outcome"], "not_evaluated");
+    assert_eq!(rec["injected"].as_array().unwrap().len(), 1, "{rec}");
+}
+
+#[test]
+fn post_tool_use_trace_is_written_when_every_hit_is_below_the_gate() {
+    let (tmp, config) = scripted_env(&[(
+        "gamma.md",
+        "# Gamma Low\n\nGizmo widget review. marker-below.\n",
+    )]);
+    let trace_dir = tmp.path().join("traces");
+    let db = KnowledgeDB::open(&config.database).unwrap();
+    let input: lore::hook::HookInput =
+        serde_json::from_value(post_tool_use_call("trace-post-empty")).unwrap();
+    let output = temp_env::with_var("LORE_TRACE_DIR", Some(&trace_dir), || {
+        lore::hook::handle_hook(&input, &db, &ScriptedEmbedder, &config).unwrap()
+    });
+    assert!(output.is_none(), "nothing may be injected");
+
+    let recs = post_tool_use_records(&trace_dir, "trace-post-empty");
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    let rec = &recs[0];
+    assert_eq!(rec["injected"].as_array().unwrap().len(), 0, "{rec}");
+    let low = row(rec, "gamma.md");
+    assert_eq!(low["above_threshold"], false, "{rec}");
+    assert_eq!(low["predicate_outcome"], "not_evaluated");
+}
+
+#[test]
+fn pre_tool_use_without_session_id_writes_no_trace() {
+    let (tmp, config) = single_pattern_env();
+    let trace_dir = tmp.path().join("traces");
+    let mut call = bash_call("unused");
+    call.as_object_mut().unwrap().remove("session_id");
+    run_hook_in_process(&config, &FakeEmbedder::new(), &trace_dir, &call);
+
+    let written = fs::read_dir(&trace_dir).map_or(0, Iterator::count);
+    assert_eq!(written, 0, "no session id, no trace file");
 }

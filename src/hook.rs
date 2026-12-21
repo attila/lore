@@ -293,16 +293,17 @@ fn handle_pre_tool_use(
     lore_debug!("extracted query: {query} inferred={inferred_langs:?}");
 
     // 4. Hybrid / FTS search with the configured relevance floor and
-    //    the structural language gate. `search_with_threshold_gated`
-    //    returns (results, search-side phases). The hook scope layers
+    //    the structural language gate. `search_gated_traced`
+    //    returns (results, search-side phases, scored candidates). The hook scope layers
     //    in the query-extract / predicate / dedup phases as they run.
-    let (seeds, mut phases) = search_with_threshold_gated(
+    let (seeds, mut phases, search_trace) = search_gated_traced(
         db,
         embedder,
         config,
         &query,
         &cleaned_terms,
         &inferred_langs,
+        config.trace_enabled() && input.session_id.is_some(),
     )?;
     phases.query_extract_ms = Some(query_extract_ms);
 
@@ -310,12 +311,15 @@ fn handle_pre_tool_use(
     //    can collapse the candidate set to empty; the trace write at
     //    step 8 must still see the final state (possibly empty) so
     //    `lore trace why` can explain "we searched, nothing survived".
+    let mut post_search =
+        PostSearchTrace::new(config.trace_enabled() && input.session_id.is_some());
     let combined = if seeds.is_empty() {
         lore_debug!("search returned no results");
         Vec::new()
     } else {
         let seed_universal = seeds.iter().filter(|r| r.is_universal).count();
         let expanded = expand_to_siblings(db, &seeds);
+        post_search.after_expansion(&search_trace.candidates, &expanded);
         lore_debug!(
             "expand: {} seeds -> {} after sibling expansion ({} universal seeds)",
             seeds.len(),
@@ -325,6 +329,7 @@ fn handle_pre_tool_use(
         let t_predicate = std::time::Instant::now();
         let after_predicate = apply_predicate_filter(expanded, &cc);
         phases.predicate_filter_ms = Some(elapsed_ms(t_predicate));
+        post_search.after_predicate(&after_predicate);
         if after_predicate.is_empty() {
             lore_debug!("nothing to inject after predicate filter");
             Vec::new()
@@ -361,6 +366,7 @@ fn handle_pre_tool_use(
                 after_predicate
             };
             phases.dedup_ms = Some(elapsed_ms(t_dedup));
+            post_search.after_dedup(&merged);
             if merged.is_empty() {
                 lore_debug!("nothing to inject after expansion + dedup");
             } else {
@@ -396,6 +402,8 @@ fn handle_pre_tool_use(
             Some(query.clone()),
             &inferred_langs,
             &combined,
+            search_trace,
+            post_search,
             phases,
             start,
         );
@@ -611,8 +619,35 @@ fn handle_post_tool_use(
     let query = cleaned.join(" OR ");
     let embed_text = cleaned.join(" ");
     lore_debug!("PostToolUse: error query: {query}");
-    let (results, phases) =
-        search_pipeline(db, embedder, config, &query, &embed_text, &[], &[], true)?;
+    let session_id = input
+        .session_id
+        .as_deref()
+        .filter(|_| config.trace_enabled());
+    let (results, phases, search_trace) = search_pipeline_traced(
+        db,
+        embedder,
+        config,
+        &query,
+        &embed_text,
+        &[],
+        &[],
+        true,
+        session_id.is_some(),
+    )?;
+
+    if let Some(session_id) = session_id {
+        let cc = input.to_call_context();
+        emit_post_tool_use_trace(
+            config,
+            session_id,
+            &cc,
+            Some(query.clone()),
+            &results,
+            search_trace,
+            phases,
+            start,
+        );
+    }
 
     if results.is_empty() {
         lore_debug!("PostToolUse: no results for error query");
@@ -623,21 +658,6 @@ fn handle_post_tool_use(
         "PostToolUse: injecting {} error-context chunks",
         results.len()
     );
-
-    if config.trace_enabled()
-        && let Some(session_id) = input.session_id.as_deref()
-    {
-        let cc = input.to_call_context();
-        emit_post_tool_use_trace(
-            config,
-            session_id,
-            &cc,
-            Some(query.clone()),
-            &results,
-            phases,
-            start,
-        );
-    }
 
     let context = format_imperative(&results);
     Ok(Some(HookOutput::additional_context("PostToolUse", context)))
@@ -683,16 +703,24 @@ fn keyword_strength(r: &SearchResult) -> Option<f64> {
     }
 }
 
+/// The relevance gate's verdict on one candidate, with the two scores it read.
+struct GateDecision {
+    result: SearchResult,
+    similarity: Option<f64>,
+    keyword: Option<f64>,
+    passed: bool,
+}
+
 /// Run the relevance gate over `results`, logging one line per candidate.
-/// Returns the survivors in candidate order with their cosine similarity.
+/// Returns every candidate in candidate order, passed or not.
 fn apply_relevance_gate(
     db: &KnowledgeDB,
     search: &config::SearchConfig,
     query_embedding: Option<&[f32]>,
     results: Vec<SearchResult>,
-) -> Vec<(SearchResult, Option<f64>)> {
+) -> Vec<GateDecision> {
     let embedded = query_embedding.is_some();
-    let mut survivors = Vec::new();
+    let mut decisions = Vec::new();
     for r in results {
         let similarity = query_embedding.and_then(|q| match db.chunk_embedding(&r.id) {
             Ok(stored) => stored.map(|v| crate::embeddings::cosine_similarity(q, &v)),
@@ -711,11 +739,111 @@ fn apply_relevance_gate(
             sanitize_for_log(&r.source_file),
             sanitize_for_log(&r.title),
         );
-        if pass {
-            survivors.push((r, similarity));
+        decisions.push(GateDecision {
+            result: r,
+            similarity,
+            keyword,
+            passed: pass,
+        });
+    }
+    decisions
+}
+
+/// What the search pipeline saw before sibling expansion, kept for the trace.
+#[derive(Default)]
+struct SearchTrace {
+    /// One row per hit the gate scored, in search order.
+    candidates: Vec<trace::CandidateRecord>,
+    /// `None` when the pipeline made no attempt to embed the query.
+    embedding: Option<trace::OllamaState>,
+}
+
+/// What sibling expansion, the predicate filter and dedup did to the scored
+/// hits, kept for the trace. Inert when tracing is off.
+#[derive(Default)]
+struct PostSearchTrace {
+    enabled: bool,
+    /// Rows for expanded chunks the gate never scored.
+    unscored: Vec<trace::CandidateRecord>,
+    predicate_evaluated: HashSet<String>,
+    predicate_suppressed: HashSet<String>,
+    deduped: HashSet<String>,
+}
+
+impl PostSearchTrace {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
         }
     }
-    survivors
+
+    fn after_expansion(&mut self, scored: &[trace::CandidateRecord], expanded: &[SearchResult]) {
+        if !self.enabled {
+            return;
+        }
+        let scored: HashSet<&str> = scored.iter().map(|c| c.chunk_id.as_str()).collect();
+        self.unscored = expanded
+            .iter()
+            .filter(|r| !scored.contains(r.id.as_str()))
+            .map(candidate_row)
+            .collect();
+        self.predicate_evaluated = id_set(expanded);
+    }
+
+    fn after_predicate(&mut self, kept: &[SearchResult]) {
+        if !self.enabled {
+            return;
+        }
+        let kept = id_set(kept);
+        self.predicate_suppressed = self
+            .predicate_evaluated
+            .difference(&kept)
+            .cloned()
+            .collect();
+    }
+
+    fn after_dedup(&mut self, injected: &[SearchResult]) {
+        if !self.enabled {
+            return;
+        }
+        let injected = id_set(injected);
+        self.deduped = self
+            .predicate_evaluated
+            .iter()
+            .filter(|id| !self.predicate_suppressed.contains(*id) && !injected.contains(*id))
+            .cloned()
+            .collect();
+    }
+}
+
+fn id_set(results: &[SearchResult]) -> HashSet<String> {
+    results.iter().map(|r| r.id.clone()).collect()
+}
+
+/// One trace row per gate decision, carrying the gate's scores and verdict.
+fn scored_rows(decisions: &[GateDecision]) -> Vec<trace::CandidateRecord> {
+    decisions
+        .iter()
+        .map(|d| {
+            let mut row = candidate_row(&d.result);
+            row.similarity = d.similarity;
+            row.keyword_strength = d.keyword;
+            row.above_threshold = d.passed;
+            row
+        })
+        .collect()
+}
+
+/// Flag the rows of `ranked` hits that fall beyond `top_k`.
+fn mark_cut_by_top_k(rows: &mut [trace::CandidateRecord], ranked: &[SearchResult], top_k: usize) {
+    if ranked.len() <= top_k {
+        return;
+    }
+    let cut: HashSet<&str> = ranked[top_k..].iter().map(|r| r.id.as_str()).collect();
+    for row in rows {
+        row.cut_by_top_k = cut.contains(row.chunk_id.as_str());
+    }
 }
 
 /// Shared search pipeline: embed, hybrid search, threshold filter,
@@ -737,7 +865,8 @@ pub fn search_with_threshold(
     config: &Config,
     query: &str,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    search_pipeline(db, embedder, config, query, query, &[], &[], true)
+    search_pipeline_traced(db, embedder, config, query, query, &[], &[], true, false)
+        .map(|(results, phases, _)| (results, phases))
 }
 
 /// [`search_with_threshold`] without the mismatch and embedding-failure
@@ -748,13 +877,13 @@ pub fn search_with_threshold_quiet(
     config: &Config,
     query: &str,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    search_pipeline(db, embedder, config, query, query, &[], &[], false)
+    search_pipeline_traced(db, embedder, config, query, query, &[], &[], false, false)
+        .map(|(results, phases, _)| (results, phases))
 }
 
 /// U5-aware variant of [`search_with_threshold`] that passes an
 /// inferred-language set and a cleaned enrichment-term list to the
-/// structural retrieval gate. Used by `handle_pre_tool_use` and the
-/// MCP `search_patterns` tool; the bare [`search_with_threshold`]
+/// structural retrieval gate. The bare [`search_with_threshold`]
 /// wrapper above retains the pre-U5 shape (FTS string only) for
 /// surfaces that have not yet learned about the structural gate.
 ///
@@ -774,6 +903,28 @@ pub fn search_with_threshold_gated(
     cleaned_terms: &[String],
     inferred_langs: &[String],
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
+    search_gated_traced(
+        db,
+        embedder,
+        config,
+        query,
+        cleaned_terms,
+        inferred_langs,
+        false,
+    )
+    .map(|(results, phases, _)| (results, phases))
+}
+
+/// [`search_with_threshold_gated`] that also returns what the gate scored.
+fn search_gated_traced(
+    db: &KnowledgeDB,
+    embedder: &dyn Embedder,
+    config: &Config,
+    query: &str,
+    cleaned_terms: &[String],
+    inferred_langs: &[String],
+    trace: bool,
+) -> anyhow::Result<(Vec<SearchResult>, trace::Phases, SearchTrace)> {
     let embed_text = inferred_langs
         .iter()
         .chain(cleaned_terms)
@@ -785,7 +936,7 @@ pub fn search_with_threshold_gated(
     } else {
         &embed_text
     };
-    search_pipeline(
+    search_pipeline_traced(
         db,
         embedder,
         config,
@@ -794,6 +945,7 @@ pub fn search_with_threshold_gated(
         cleaned_terms,
         inferred_langs,
         true,
+        trace,
     )
 }
 
@@ -809,6 +961,7 @@ fn query_vector(
     embed_text: &str,
     warn_on_mismatch: bool,
     phases: &mut trace::Phases,
+    embedding: &mut Option<trace::OllamaState>,
 ) -> Option<Vec<f32>> {
     let fallback = |mismatch: VectorMismatch| {
         if warn_on_mismatch {
@@ -837,6 +990,10 @@ fn query_vector(
     let v = match outcome {
         Ok(v) => v,
         Err(e) => {
+            *embedding = Some(trace::OllamaState {
+                embedding_succeeded: false,
+                embedding_dims: None,
+            });
             if warn_on_mismatch {
                 emit_embed_failure_warning(&e);
             }
@@ -849,14 +1006,22 @@ fn query_vector(
         && let Some(mismatch) =
             VectorMismatch::of_width(recorded.as_ref(), embedder, width, v.len())
     {
+        *embedding = Some(trace::OllamaState {
+            embedding_succeeded: false,
+            embedding_dims: Some(v.len()),
+        });
         fallback(mismatch);
         return None;
     }
+    *embedding = Some(trace::OllamaState {
+        embedding_succeeded: true,
+        embedding_dims: Some(v.len()),
+    });
     Some(v)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search_pipeline(
+fn search_pipeline_traced(
     db: &KnowledgeDB,
     embedder: &dyn Embedder,
     config: &Config,
@@ -865,7 +1030,8 @@ fn search_pipeline(
     cleaned_terms: &[String],
     inferred_langs: &[String],
     warn_on_mismatch: bool,
-) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
+    tracing: bool,
+) -> anyhow::Result<(Vec<SearchResult>, trace::Phases, SearchTrace)> {
     lore_debug!(
         "search: query={query:?} inferred={:?} hybrid={} top_k={}",
         inferred_langs,
@@ -874,8 +1040,16 @@ fn search_pipeline(
     );
 
     let mut phases = trace::Phases::default();
+    let mut embedding = None;
     let query_embedding = if config.search.hybrid {
-        query_vector(db, embedder, embed_text, warn_on_mismatch, &mut phases)
+        query_vector(
+            db,
+            embedder,
+            embed_text,
+            warn_on_mismatch,
+            &mut phases,
+            &mut embedding,
+        )
     } else {
         None
     };
@@ -914,7 +1088,8 @@ fn search_pipeline(
     lore_debug!("search: {} raw results", results.len());
 
     let before = results.len();
-    let survivors = apply_relevance_gate(db, &config.search, query_embedding.as_deref(), results);
+    let decisions = apply_relevance_gate(db, &config.search, query_embedding.as_deref(), results);
+    let passed = decisions.iter().filter(|d| d.passed).count();
     lore_debug!(
         "search: gate min_similarity={:.4} min_similarity_universal={:.4} min_keyword={:.4} \
          keyword_override={} embedded={} filtered {} -> {}",
@@ -927,21 +1102,33 @@ fn search_pipeline(
             .map_or_else(|| "none".to_string(), |o| format!("{o:.4}")),
         query_embedding.is_some(),
         before,
-        survivors.len(),
+        passed,
     );
     if query_embedding.is_some() {
-        for (r, similarity) in &survivors {
-            if let Some(s) = similarity {
-                lore_debug!("  {s:.4} {}", sanitize_for_log(&r.title));
+        for d in decisions.iter().filter(|d| d.passed) {
+            if let Some(s) = d.similarity {
+                lore_debug!("  {s:.4} {}", sanitize_for_log(&d.result.title));
             }
         }
     }
-    let results: Vec<_> = survivors.into_iter().map(|(r, _)| r).collect();
+    let mut candidates = if tracing {
+        scored_rows(&decisions)
+    } else {
+        Vec::new()
+    };
+    let results: Vec<_> = decisions
+        .into_iter()
+        .filter(|d| d.passed)
+        .map(|d| d.result)
+        .collect();
 
     // Partition to apply `top_k` to ranked non-universal rows only — universal
     // rows remain uncapped — then flatten with universal ordered first.
     let (mut universal, mut ranked): (Vec<_>, Vec<_>) =
         results.into_iter().partition(|r| r.is_universal);
+    if tracing {
+        mark_cut_by_top_k(&mut candidates, &ranked, config.search.top_k);
+    }
     ranked.truncate(config.search.top_k);
 
     lore_debug!(
@@ -952,7 +1139,14 @@ fn search_pipeline(
     );
 
     universal.append(&mut ranked);
-    Ok((universal, phases))
+    Ok((
+        universal,
+        phases,
+        SearchTrace {
+            candidates,
+            embedding,
+        },
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1497,38 +1691,54 @@ fn snapshot_full_config(config: &Config) -> trace::FullConfigSnapshot {
     }
 }
 
-/// Build per-candidate trace rows from the final injected list. Each row
-/// carries `deduped = false` and `above_threshold = true` since these
-/// chunks survived the full pipeline; non-surviving candidates are not
-/// recorded in v1 (the full pre-filter list is a follow-up).
-fn build_candidate_rows(results: &[SearchResult]) -> Vec<trace::CandidateRecord> {
-    results
-        .iter()
-        .map(|r| trace::CandidateRecord {
-            chunk_id: r.id.clone(),
-            source_file: r.source_file.clone(),
-            is_universal: r.is_universal,
-            has_predicate: r.applies_when_json.is_some(),
-            has_language_declaration: r.language_json.is_some(),
-            score_fts_fallback: r.score_fts_fallback,
-            score_fts_structural: r.score_fts_structural,
-            score_vector: r.score_vector,
-            score_combined: r.score,
-            // `apply_predicate_filter` only evaluates predicates for
-            // universal chunks (Track 1 R8), so a non-universal chunk
-            // with a dormant `applies_when_json` reaches the trace
-            // writer without its predicate having been executed. Label
-            // the predicate as untouched in that case rather than
-            // claiming a `Matched` evaluation that never happened.
-            predicate_outcome: if r.applies_when_json.is_some() && r.is_universal {
+/// Build the trace row for one chunk from its own scores, with the gate and
+/// dedup outcomes at their pass-through defaults and the predicate not
+/// evaluated.
+fn candidate_row(r: &SearchResult) -> trace::CandidateRecord {
+    trace::CandidateRecord {
+        chunk_id: r.id.clone(),
+        source_file: r.source_file.clone(),
+        is_universal: r.is_universal,
+        has_predicate: r.applies_when_json.is_some(),
+        has_language_declaration: r.language_json.is_some(),
+        score_fts_fallback: r.score_fts_fallback,
+        score_fts_structural: r.score_fts_structural,
+        score_vector: r.score_vector,
+        score_combined: r.score,
+        similarity: None,
+        keyword_strength: None,
+        predicate_outcome: trace::PredicateOutcome::NotEvaluated,
+        above_threshold: true,
+        cut_by_top_k: false,
+        deduped: false,
+    }
+}
+
+/// Build the per-candidate trace rows: every hit the gate scored, with its
+/// predicate and dedup outcome filled in, followed by the expanded chunks the
+/// gate never scored (siblings pulled in by expansion), whether or not they
+/// were injected.
+fn build_candidate_rows(
+    scored: Vec<trace::CandidateRecord>,
+    post: PostSearchTrace,
+) -> Vec<trace::CandidateRecord> {
+    let mut rows = scored;
+    rows.extend(post.unscored);
+    for row in &mut rows {
+        row.deduped = post.deduped.contains(&row.chunk_id);
+        // `apply_predicate_filter` evaluates a predicate only for universal
+        // chunks, so any other row that reached it passed as `NoPredicate`.
+        if post.predicate_evaluated.contains(&row.chunk_id) {
+            row.predicate_outcome = if post.predicate_suppressed.contains(&row.chunk_id) {
+                trace::PredicateOutcome::Suppressed
+            } else if row.is_universal && row.has_predicate {
                 trace::PredicateOutcome::Matched
             } else {
                 trace::PredicateOutcome::NoPredicate
-            },
-            above_threshold: true,
-            deduped: false,
-        })
-        .collect()
+            };
+        }
+    }
+    rows
 }
 
 /// Convenience: now in milliseconds since `start`.
@@ -1545,12 +1755,18 @@ fn emit_pre_tool_use_trace(
     query: Option<String>,
     inferred_langs: &[String],
     injected: &[SearchResult],
+    search_trace: SearchTrace,
+    post_search: PostSearchTrace,
     phases: trace::Phases,
     start: std::time::Instant,
 ) {
     let Some(trace_dir) = resolve_trace_dir() else {
         return;
     };
+    let SearchTrace {
+        candidates,
+        embedding,
+    } = search_trace;
     let mut call_context = snapshot_call_context(cc, config);
     call_context.inferred_languages = inferred_langs.to_vec();
     let injected_ids: Vec<String> = injected.iter().map(|r| r.id.clone()).collect();
@@ -1561,10 +1777,10 @@ fn emit_pre_tool_use_trace(
         agent: trace::AGENT_CLAUDE_CODE.to_string(),
         call_context,
         query,
-        candidates: build_candidate_rows(injected),
+        candidates: build_candidate_rows(candidates, post_search),
         injected: injected_ids,
         config: snapshot_search_config(config),
-        ollama: None,
+        ollama: embedding,
         duration_ms: elapsed_ms(start),
         phases,
     });
@@ -1579,12 +1795,17 @@ fn emit_post_tool_use_trace(
     cc: &CallContext,
     query: Option<String>,
     injected: &[SearchResult],
+    search_trace: SearchTrace,
     phases: trace::Phases,
     start: std::time::Instant,
 ) {
     let Some(trace_dir) = resolve_trace_dir() else {
         return;
     };
+    let SearchTrace {
+        candidates,
+        embedding,
+    } = search_trace;
     let injected_ids: Vec<String> = injected.iter().map(|r| r.id.clone()).collect();
     let record = trace::TraceRecord::PostToolUse(trace::PostToolUseRecord {
         schema_version: trace::SCHEMA_VERSION,
@@ -1593,10 +1814,10 @@ fn emit_post_tool_use_trace(
         agent: trace::AGENT_CLAUDE_CODE.to_string(),
         call_context: snapshot_call_context(cc, config),
         query,
-        candidates: build_candidate_rows(injected),
+        candidates: build_candidate_rows(candidates, PostSearchTrace::default()),
         injected: injected_ids,
         config: snapshot_search_config(config),
-        ollama: None,
+        ollama: embedding,
         duration_ms: elapsed_ms(start),
         phases,
     });
@@ -2254,12 +2475,12 @@ mod tests {
             Some(&query),
             vec![stored.clone(), bare.clone()],
         );
-        let ids: Vec<_> = kept.iter().map(|(r, _)| r.id.as_str()).collect();
+        let ids: Vec<_> = passed_ids(&kept);
         assert_eq!(ids, ["stored"]);
 
         let overridden = gate_search(0.5, None, 3.0, Some(8.0));
         let kept = apply_relevance_gate(&db, &overridden, Some(&query), vec![stored, bare]);
-        let ids: Vec<_> = kept.iter().map(|(r, _)| r.id.as_str()).collect();
+        let ids: Vec<_> = passed_ids(&kept);
         assert_eq!(ids, ["stored", "bare"]);
     }
 
@@ -2271,13 +2492,175 @@ mod tests {
         let query = [1.0_f32, 0.0, 0.0];
 
         let strict = gate_search(0.0, None, 3.0, None);
-        assert!(apply_relevance_gate(&db, &strict, Some(&query), vec![r.clone()]).is_empty());
+        assert!(
+            passed_ids(&apply_relevance_gate(
+                &db,
+                &strict,
+                Some(&query),
+                vec![r.clone()]
+            ))
+            .is_empty()
+        );
 
         let overridden = gate_search(0.0, None, 3.0, Some(8.0));
         assert_eq!(
-            apply_relevance_gate(&db, &overridden, Some(&query), vec![r]).len(),
+            passed_ids(&apply_relevance_gate(
+                &db,
+                &overridden,
+                Some(&query),
+                vec![r]
+            ))
+            .len(),
             1
         );
+    }
+
+    fn passed_ids(decisions: &[GateDecision]) -> Vec<&str> {
+        decisions
+            .iter()
+            .filter(|d| d.passed)
+            .map(|d| d.result.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn apply_gate_keeps_the_failed_candidate_with_its_scores() {
+        let db = crate::database::KnowledgeDB::open(std::path::Path::new(":memory:")).unwrap();
+        db.ensure_vector_table(3).unwrap();
+        db.insert_vectors(&[("low".to_string(), vec![0.0, 1.0, 0.0])])
+            .unwrap();
+        let mut low = make_search_result("low");
+        low.score_fts_fallback = Some(-1.5);
+        let query = [1.0_f32, 0.0, 0.0];
+
+        let decisions = apply_relevance_gate(
+            &db,
+            &gate_search(0.5, None, 3.0, None),
+            Some(&query),
+            vec![low],
+        );
+        assert_eq!(decisions.len(), 1);
+        assert!(!decisions[0].passed);
+        assert_eq!(decisions[0].similarity, Some(0.0));
+        assert_eq!(decisions[0].keyword, Some(1.5));
+    }
+
+    fn universal_with_predicate(id: &str) -> SearchResult {
+        let mut r = make_search_result(id);
+        r.is_universal = true;
+        r.applies_when_json = Some(r#"{"command":"git"}"#.to_string());
+        r
+    }
+
+    #[test]
+    fn candidate_rows_keep_scored_hits_and_append_unscored_siblings() {
+        let mut hit = candidate_row(&make_search_result("hit"));
+        hit.similarity = Some(0.9);
+        let mut below = candidate_row(&make_search_result("below"));
+        below.above_threshold = false;
+        let mut post = PostSearchTrace::new(true);
+        post.unscored = vec![candidate_row(&make_search_result("sibling"))];
+        post.deduped = HashSet::from(["hit".to_string()]);
+
+        let rows = build_candidate_rows(vec![hit, below], post);
+        let ids: Vec<_> = rows.iter().map(|r| r.chunk_id.as_str()).collect();
+        assert_eq!(ids, ["hit", "below", "sibling"]);
+        assert!(rows[0].deduped);
+        assert_eq!(rows[0].similarity, Some(0.9));
+        assert!(!rows[1].above_threshold);
+        assert!(!rows[1].deduped);
+        assert!(rows[2].above_threshold);
+        assert_eq!(rows[2].similarity, None);
+    }
+
+    #[test]
+    fn gate_failed_universal_chunk_with_a_predicate_is_not_evaluated() {
+        let mut row = candidate_row(&universal_with_predicate("gated-out"));
+        row.above_threshold = false;
+
+        let rows = build_candidate_rows(vec![row], PostSearchTrace::new(true));
+        assert_eq!(
+            rows[0].predicate_outcome,
+            trace::PredicateOutcome::NotEvaluated
+        );
+    }
+
+    #[test]
+    fn expanded_siblings_get_rows_with_their_predicate_and_dedup_outcome() {
+        let seed = make_search_result("seed");
+        let injected = make_search_result("injected");
+        let suppressed = universal_with_predicate("suppressed");
+        let deduped = make_search_result("deduped");
+        let expanded = vec![seed.clone(), injected.clone(), suppressed, deduped];
+        let scored = vec![candidate_row(&seed)];
+
+        let mut post = PostSearchTrace::new(true);
+        post.after_expansion(&scored, &expanded);
+        post.after_predicate(&[
+            seed.clone(),
+            injected.clone(),
+            make_search_result("deduped"),
+        ]);
+        post.after_dedup(&[seed, injected]);
+
+        let rows = build_candidate_rows(scored, post);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.chunk_id.as_str(), r.predicate_outcome, r.deduped))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("seed", trace::PredicateOutcome::NoPredicate, false),
+                ("injected", trace::PredicateOutcome::NoPredicate, false),
+                ("suppressed", trace::PredicateOutcome::Suppressed, false),
+                ("deduped", trace::PredicateOutcome::NoPredicate, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn disabled_post_search_trace_records_nothing() {
+        let expanded = vec![make_search_result("a")];
+        let mut post = PostSearchTrace::new(false);
+        post.after_expansion(&[], &expanded);
+        post.after_predicate(&[]);
+        post.after_dedup(&[]);
+        assert!(post.unscored.is_empty());
+        assert!(post.predicate_evaluated.is_empty());
+        assert!(post.predicate_suppressed.is_empty());
+        assert!(post.deduped.is_empty());
+    }
+
+    fn embedding_state_for(
+        index_width: usize,
+        embedder_width: usize,
+    ) -> (bool, Option<trace::OllamaState>) {
+        let db = crate::database::KnowledgeDB::open(std::path::Path::new(":memory:")).unwrap();
+        db.ensure_vector_table(index_width).unwrap();
+        let embedder = crate::embeddings::FakeEmbedder::with_dimensions(embedder_width);
+        let mut phases = trace::Phases::default();
+        let mut embedding = None;
+        let vector = query_vector(&db, &embedder, "query", false, &mut phases, &mut embedding);
+        (vector.is_some(), embedding)
+    }
+
+    #[test]
+    fn query_vector_records_success_when_the_width_matches() {
+        let (used, state) = embedding_state_for(4, 4);
+        let state = state.unwrap();
+        assert!(used);
+        assert!(state.embedding_succeeded);
+        assert_eq!(state.embedding_dims, Some(4));
+    }
+
+    #[test]
+    fn query_vector_records_failure_when_the_width_mismatches() {
+        let (used, state) = embedding_state_for(3, 4);
+        let state = state.unwrap();
+        assert!(!used);
+        assert!(!state.embedding_succeeded);
+        assert_eq!(state.embedding_dims, Some(4));
     }
 
     // -- skip_agent ----------------------------------------------------------
