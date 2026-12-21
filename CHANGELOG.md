@@ -6,47 +6,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+### Upgrading from 0.6.0
+
+1. Remove `min_relevance` and `min_relevance_universal` from the `[search]` table of your
+   configuration file. Their replacements have defaults, so you need not add anything. Until you do,
+   lore refuses to load the configuration and names the setting to remove. (#93)
+2. Run `lore ingest --force` to rebuild the index. Until you do, search tells you to run it, and the
+   hook injects nothing. (#89, #91)
+
 ### Changed
 
-- Trace records list every candidate the relevance gate scored, with its cosine similarity and
-  keyword strength, and mark candidates dropped by the gate, `top_k`, the predicate filter or
-  deduplication; the record also states whether the query was embedded. (#92)
-- Rank only a file's own title as a title match, so a section heading shared by many files no longer
-  pulls them in; existing indexes, including v2 and v3, must be rebuilt once with
-  `lore ingest --force`. (#89)
-- Embed each chunk under its file's title instead of its own heading, so a generic heading such as
-  `Trigger` no longer makes unrelated files look alike; existing indexes must be rebuilt once with
-  `lore ingest --force`. (#91)
-- Hook and `lore search` results keep a pattern only when its stored vector is similar enough to the
-  query, or, with no embedding, its keyword match is strong enough, replacing the cut on the
-  rank-based `min_relevance` score with the new `[search]` keys `min_similarity`,
-  `min_similarity_universal`, `min_keyword` and `keyword_override`. (#90)
-- `lore search` and MCP `search_patterns` return the closest matches when none passes the relevance
-  gate, marked `closest_match` in JSON, so an empty answer no longer means nothing was close. (#93)
+- The hook and `lore search` leave out patterns that are not close enough to your query; the new
+  `[search]` settings `min_similarity`, `min_similarity_universal`, `min_keyword` and
+  `keyword_override` set how close is close enough. (#90)
+- When nothing is close enough, `lore search` and the MCP `search_patterns` tool return the three
+  closest matches and mark them as such, shown as `closest_match` in JSON. (#93)
+- A heading that many files share no longer lifts all of them to the top of keyword results, because
+  only a file's own title counts as a title match. (#89)
+- Files whose sections share a generic heading such as `Trigger` no longer look alike to search,
+  because each section is read under its file's title. (#91)
+- Hook traces list every pattern the hook considered, with its scores, and say why each one left out
+  was dropped. (#92)
 
 ### Removed
 
-- Remove the `[search]` keys `min_relevance` and `min_relevance_universal`, which now stop lore from
-  loading; use `min_similarity` and `min_similarity_universal`. (#93)
+- The `[search]` settings `min_relevance` and `min_relevance_universal`; lore refuses a
+  configuration that still sets either. (#93)
 
 ### Fixed
 
-- Search no longer fails on typed questions that contain punctuation or unbalanced parentheses.
-  (#94)
-- Universal patterns with an `applies_when` predicate inject once per session and again after
-  compaction, and two stores used in one session no longer suppress each other's patterns. (#87)
-- Match `bash_command_starts_with` against every command in a chain joined by `&&`, `||`, `;`, `|`
-  or `|&`, including inside `bash -c` and grouped commands, so `cd repo && gh pr create` matches
-  `gh`. (#88)
-- Frontmatter lists split across several lines, as YAML formatters write them, now load in full, and
-  ingest warns about a `tags:` key it cannot read. (#83)
-- Hook searches embed the inferred languages and extracted terms as plain words rather than the
-  keyword query with its operators, which gives the embedding model readable text. (#86)
+- Search accepts typed questions that contain punctuation or unbalanced parentheses. (#94)
+- Universal patterns with an `applies_when` condition appear once per session and again after
+  compaction, and two pattern stores in one session no longer hide each other's patterns. (#87)
+- `bash_command_starts_with` matches every command in a chain, including inside `bash -c` and
+  grouped commands, so `cd repo && gh pr create` matches `gh`. (#88)
+- Frontmatter lists split across several lines, as YAML formatters write them, load in full, and
+  `lore ingest` warns about a `tags:` value it cannot read. (#83)
+- The hook's searches give the embedding model plain words instead of search syntax. (#86)
 
 ### Security
 
-- Opening a database whose write-ahead log file was crafted by someone else no longer returns stale
-  bytes from lore's memory. (#84)
+- Opening an index whose write-ahead log file was crafted by someone else no longer exposes stale
+  memory contents. (#84)
+- lore's reading of MCP requests, hook input and embedding server responses takes the fixes for
+  three published security advisories in its JSON parser. (#85)
 
 ## [0.6.0] - 2026-11-01
 
