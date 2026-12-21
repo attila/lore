@@ -21,6 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   query, or, with no embedding, its keyword match is strong enough, replacing the cut on the
   rank-based `min_relevance` score with the new `[search]` keys `min_similarity`,
   `min_similarity_universal`, `min_keyword` and `keyword_override`. (#90)
+- `lore search` and MCP `search_patterns` return the closest matches when none passes the relevance
+  gate, marked `closest_match` in JSON, so an empty answer no longer means nothing was close. (#93)
+
+### Removed
+
+- Remove the `[search]` keys `min_relevance` and `min_relevance_universal`, which now stop lore from
+  loading; use `min_similarity` and `min_similarity_universal`. (#93)
 
 ### Fixed
 

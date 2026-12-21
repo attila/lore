@@ -488,8 +488,6 @@ mod tests {
             config: ConfigSnapshot {
                 hybrid: true,
                 top_k: 5,
-                min_relevance: 0.6,
-                min_relevance_universal: 0.6,
                 min_similarity: 0.0,
                 min_similarity_universal: 0.0,
                 min_keyword: 0.0,

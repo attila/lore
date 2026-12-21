@@ -175,13 +175,6 @@ impl serde::de::Visitor<'_> for DimensionsVisitor {
 pub struct SearchConfig {
     pub hybrid: bool,
     pub top_k: usize,
-    #[serde(default = "default_min_relevance")]
-    pub min_relevance: f64,
-    /// Optional threshold floor applied only to universal-tagged results.
-    /// `None` (default) → inherit `min_relevance`. Lets operators raise the
-    /// universal floor without affecting ranked non-universal injections.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_relevance_universal: Option<f64>,
     /// Cosine similarity between the query and a chunk's stored vector at or
     /// above which a ranked chunk passes the hook's relevance gate.
     #[serde(default = "default_min_similarity")]
@@ -205,21 +198,11 @@ pub struct SearchConfig {
 }
 
 impl SearchConfig {
-    /// Effective relevance floor for universal results: the explicit
-    /// `min_relevance_universal` override if set, otherwise `min_relevance`.
-    pub fn effective_min_relevance_universal(&self) -> f64 {
-        self.min_relevance_universal.unwrap_or(self.min_relevance)
-    }
-
     /// Similarity floor for universal results: `min_similarity_universal`
     /// if set, otherwise `min_similarity`.
     pub fn effective_min_similarity_universal(&self) -> f64 {
         self.min_similarity_universal.unwrap_or(self.min_similarity)
     }
-}
-
-fn default_min_relevance() -> f64 {
-    0.6
 }
 
 fn default_min_similarity() -> f64 {
@@ -289,6 +272,40 @@ pub struct ChunkingConfig {
     pub max_tokens: usize,
 }
 
+/// Search keys that no longer exist, each with the key that replaces it and
+/// that key's default.
+const RETIRED_SEARCH_KEYS: [(&str, &str, &str); 2] = [
+    ("min_relevance", "min_similarity", "default 0.61"),
+    (
+        "min_relevance_universal",
+        "min_similarity_universal",
+        "default: the value of `min_similarity`",
+    ),
+];
+
+/// Fail on a retired `[search]` key. `[search]` ignores unknown keys, so
+/// without this check a user's old value would be dropped without a word.
+fn refuse_retired_search_keys(contents: &str, path: &Path) -> anyhow::Result<()> {
+    // A file that does not parse reports its own error afterwards.
+    let Ok(value) = contents.parse::<toml::Table>() else {
+        return Ok(());
+    };
+    let Some(search) = value.get("search").and_then(toml::Value::as_table) else {
+        return Ok(());
+    };
+    for (old, new, default) in RETIRED_SEARCH_KEYS {
+        if search.contains_key(old) {
+            anyhow::bail!(
+                "Cannot use config at {}: [search] `{old}` is no longer read. lore now \
+                 filters search results on `{new}` ({default}). \
+                 Remove `{old}` from the file.",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn default_with(knowledge_dir: PathBuf, database: PathBuf, model: &str) -> Self {
         Self {
@@ -304,8 +321,6 @@ impl Config {
             search: SearchConfig {
                 hybrid: true,
                 top_k: 5,
-                min_relevance: default_min_relevance(),
-                min_relevance_universal: None,
                 min_similarity: default_min_similarity(),
                 min_similarity_universal: None,
                 min_keyword: default_min_keyword(),
@@ -349,6 +364,7 @@ impl Config {
             ),
             Err(e) => anyhow::bail!("Cannot read config at {}: {e}", path.display()),
         };
+        refuse_retired_search_keys(&contents, path)?;
         let config: Self = toml::from_str(&contents)
             .map_err(|e| anyhow::anyhow!("Cannot parse config at {}: {e}", path.display()))?;
         config.check_embedding_table(path)?;
@@ -539,7 +555,7 @@ mod tests {
         assert_eq!(config.embedding, None);
         assert!(config.search.hybrid);
         assert_eq!(config.search.top_k, 5);
-        assert!((config.search.min_relevance - 0.6).abs() < f64::EPSILON);
+        assert!((config.search.min_similarity - 0.61).abs() < f64::EPSILON);
         assert_eq!(config.chunking.strategy, "heading");
         assert_eq!(config.chunking.max_tokens, 1024);
     }
@@ -758,118 +774,54 @@ mod tests {
         assert_eq!(config.inbox_branch_prefix(), Some("inbox/"));
     }
 
-    // -- min_relevance_universal (U6) ----------------------------------------
+    // -- retired keys ---------------------------------------------------------
 
-    #[test]
-    fn default_with_leaves_universal_floor_unset() {
-        // AE6: a fresh install must match current behaviour exactly. The
-        // override stays None and the accessor falls through to min_relevance.
-        let config = sample_config();
-        assert!(
-            config.search.min_relevance_universal.is_none(),
-            "default_with must leave min_relevance_universal unset"
-        );
-        assert!(
-            (config.search.effective_min_relevance_universal() - 0.6).abs() < f64::EPSILON,
-            "without override, accessor must return min_relevance default (0.6)"
-        );
-    }
-
-    #[test]
-    fn round_trip_without_universal_floor_inherits_min_relevance() {
-        let toml_text = "\
-            knowledge_dir = \"docs\"\n\
-            database = \"lore.db\"\n\
-            bind = \"localhost:3100\"\n\n\
-            [ollama]\n\
-            host = \"http://127.0.0.1:11434\"\n\
-            model = \"nomic-embed-text\"\n\n\
-            [search]\n\
-            hybrid = true\n\
-            top_k = 5\n\
-            min_relevance = 0.6\n\n\
-            [chunking]\n\
-            strategy = \"heading\"\n\
-            max_tokens = 1024\n";
-
-        let cfg: Config = toml::from_str(toml_text).unwrap();
-        assert!(
-            cfg.search.min_relevance_universal.is_none(),
-            "absent key must deserialise to None"
-        );
-        assert!(
-            (cfg.search.effective_min_relevance_universal() - 0.6).abs() < f64::EPSILON,
-            "accessor must inherit min_relevance when override absent"
-        );
-    }
-
-    #[test]
-    fn round_trip_with_universal_floor_returns_override() {
-        let toml_text = "\
-            knowledge_dir = \"docs\"\n\
-            database = \"lore.db\"\n\
-            bind = \"localhost:3100\"\n\n\
-            [ollama]\n\
-            host = \"http://127.0.0.1:11434\"\n\
-            model = \"nomic-embed-text\"\n\n\
-            [search]\n\
-            hybrid = true\n\
-            top_k = 5\n\
-            min_relevance = 0.6\n\
-            min_relevance_universal = 0.7\n\n\
-            [chunking]\n\
-            strategy = \"heading\"\n\
-            max_tokens = 1024\n";
-
-        let cfg: Config = toml::from_str(toml_text).unwrap();
-        assert_eq!(cfg.search.min_relevance_universal, Some(0.7));
-        assert!(
-            (cfg.search.effective_min_relevance_universal() - 0.7).abs() < f64::EPSILON,
-            "explicit override must take precedence over min_relevance"
-        );
-        // Non-universal floor is unchanged.
-        assert!((cfg.search.min_relevance - 0.6).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn accessor_tracks_min_relevance_when_override_absent() {
-        // If only min_relevance is overridden, the universal floor follows
-        // the new value (inherit-from-`min_relevance` semantics).
-        let toml_text = "\
-            knowledge_dir = \"docs\"\n\
-            database = \"lore.db\"\n\
-            bind = \"localhost:3100\"\n\n\
-            [ollama]\n\
-            host = \"http://127.0.0.1:11434\"\n\
-            model = \"nomic-embed-text\"\n\n\
-            [search]\n\
-            hybrid = true\n\
-            top_k = 5\n\
-            min_relevance = 0.8\n\n\
-            [chunking]\n\
-            strategy = \"heading\"\n\
-            max_tokens = 1024\n";
-
-        let cfg: Config = toml::from_str(toml_text).unwrap();
-        assert!(cfg.search.min_relevance_universal.is_none());
-        assert!(
-            (cfg.search.effective_min_relevance_universal() - 0.8).abs() < f64::EPSILON,
-            "accessor must track raised min_relevance"
-        );
-    }
-
-    #[test]
-    fn save_and_load_preserves_universal_override() {
+    fn load_with_search_line(line: &str) -> String {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test-config.toml");
+        let path = dir.path().join("lore.toml");
+        let text = SAVED_DEFAULT.replace("top_k = 5\n", &format!("top_k = 5\n{line}\n"));
+        std::fs::write(&path, text).unwrap();
+        let msg = Config::load(&path).unwrap_err().to_string();
+        assert!(msg.contains(&path.display().to_string()), "{msg}");
+        msg
+    }
 
-        let mut config = sample_config();
-        config.search.min_relevance_universal = Some(0.75);
-        config.save(&path).unwrap();
+    #[test]
+    fn min_relevance_fails_at_load_and_names_its_replacement() {
+        let msg = load_with_search_line("min_relevance = 0.6");
+        assert!(msg.contains("`min_relevance` is no longer read"), "{msg}");
+        assert!(
+            msg.contains("filters search results on `min_similarity`"),
+            "{msg}"
+        );
+        assert!(msg.contains("0.61"), "{msg}");
+        assert!(msg.contains("Remove `min_relevance`"), "{msg}");
+    }
 
-        let loaded = Config::load(&path).unwrap();
-        assert_eq!(loaded.search.min_relevance_universal, Some(0.75));
-        assert_eq!(loaded, config);
+    #[test]
+    fn min_relevance_universal_fails_at_load_and_names_its_replacement() {
+        let msg = load_with_search_line("min_relevance_universal = 0.7");
+        assert!(
+            msg.contains("`min_relevance_universal` is no longer read"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("filters search results on `min_similarity_universal`"),
+            "{msg}"
+        );
+        assert!(msg.contains("Remove `min_relevance_universal`"), "{msg}");
+    }
+
+    #[test]
+    fn a_retired_key_outside_search_is_not_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lore.toml");
+        std::fs::write(
+            &path,
+            format!("{SAVED_DEFAULT}\n[other]\nmin_relevance = 1\n"),
+        )
+        .unwrap();
+        assert!(Config::load(&path).is_ok());
     }
 
     #[test]
@@ -921,7 +873,6 @@ model = \"nomic-embed-text\"
 [search]
 hybrid = true
 top_k = 5
-min_relevance = 0.6
 min_similarity = 0.61
 min_keyword = 1.0
 keyword_override = 12.0
@@ -1265,7 +1216,7 @@ dimensions = 768
             [search]\n\
             hybrid = true\n\
             top_k = 5\n\
-            min_relevance = 0.6\n\n\
+            min_similarity = 0.61\n\n\
             [chunking]\n\
             strategy = \"heading\"\n\
             max_tokens = 1024\n";
@@ -1285,7 +1236,7 @@ dimensions = 768
             [search]\n\
             hybrid = true\n\
             top_k = 5\n\
-            min_relevance = 0.6\n\n\
+            min_similarity = 0.61\n\n\
             [chunking]\n\
             strategy = \"heading\"\n\
             max_tokens = 1024\n\n\

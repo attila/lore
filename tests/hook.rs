@@ -28,7 +28,6 @@ model = "nomic-embed-text"
 [search]
 hybrid = false
 top_k = 5
-min_relevance = 0.0
 min_keyword = 0.0
 
 [chunking]
@@ -2606,8 +2605,7 @@ fn hook_pre_tool_use_predicate_parse_error_logs_and_falls_through() {
 /// the `FakeEmbedder`, the DB path, and a writable `Config` so callers can
 /// dial `min_similarity` and `min_similarity_universal` to exercise the
 /// effective-floor branches.
-fn setup_min_relevance_universal_env()
--> (tempfile::TempDir, std::path::PathBuf, lore::config::Config) {
+fn setup_universal_floor_env() -> (tempfile::TempDir, std::path::PathBuf, lore::config::Config) {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
 
@@ -2653,7 +2651,7 @@ fn setup_min_relevance_universal_env()
 /// pattern is dropped. With the floor at -1.0 the same pattern fires.
 #[test]
 fn hook_search_path_min_similarity_universal_filters_universal_above_score() {
-    let (_tmp, _db_path, mut config) = setup_min_relevance_universal_env();
+    let (_tmp, _db_path, mut config) = setup_universal_floor_env();
     let embedder = FakeEmbedder::new();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
 
@@ -2700,7 +2698,7 @@ fn hook_search_path_min_similarity_universal_filters_universal_above_score() {
 /// behaviourally with a floor no cosine similarity can reach.
 #[test]
 fn hook_search_path_min_similarity_universal_defaults_to_min_similarity() {
-    let (_tmp, _db_path, mut config) = setup_min_relevance_universal_env();
+    let (_tmp, _db_path, mut config) = setup_universal_floor_env();
     let embedder = FakeEmbedder::new();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
 
@@ -2764,7 +2762,6 @@ model = "nomic-embed-text"
 [search]
 hybrid = false
 top_k = 5
-min_relevance = 0.0
 min_keyword = 0.0
 
 [chunking]
@@ -3591,7 +3588,7 @@ impl lore::embeddings::Embedder for RecordingEmbedder {
 
 #[test]
 fn gated_search_embeds_language_names_before_cleaned_terms() {
-    let (_tmp, _db_path, config) = setup_min_relevance_universal_env();
+    let (_tmp, _db_path, config) = setup_universal_floor_env();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
     let embedder = RecordingEmbedder::new();
     let terms: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
@@ -3616,7 +3613,7 @@ fn gated_search_embeds_language_names_before_cleaned_terms() {
 
 #[test]
 fn post_tool_use_embeds_error_terms_as_plain_words() {
-    let (_tmp, _db_path, config) = setup_min_relevance_universal_env();
+    let (_tmp, _db_path, config) = setup_universal_floor_env();
     let db = lore::database::KnowledgeDB::open(&config.database).unwrap();
     let embedder = RecordingEmbedder::new();
     let input: lore::hook::HookInput = serde_json::from_value(serde_json::json!({

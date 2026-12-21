@@ -115,6 +115,9 @@ pub struct HookInput {
 pub struct HookOutput {
     #[serde(rename = "hookSpecificOutput")]
     pub hook_specific_output: HookSpecificOutput,
+    /// A line Claude Code shows the user and keeps out of the model's context.
+    #[serde(rename = "systemMessage", skip_serializing_if = "Option::is_none")]
+    pub system_message: Option<String>,
 }
 
 impl HookOutput {
@@ -130,6 +133,22 @@ impl HookOutput {
                 hook_event_name: hook_event_name.to_string(),
                 additional_context,
             },
+            system_message: None,
+        }
+    }
+
+    /// The envelope for a configuration that failed to load: one line for the
+    /// user, the full `error` for the agent.
+    pub fn config_error(hook_event_name: &str, error: &str) -> Self {
+        Self {
+            system_message: Some(
+                "lore is not running: its configuration did not load. Run `lore status` for details."
+                    .to_string(),
+            ),
+            ..Self::additional_context(
+                hook_event_name,
+                format!("lore is not running, so no patterns are injected. {error}"),
+            )
         }
     }
 }
@@ -633,6 +652,7 @@ fn handle_post_tool_use(
         &[],
         true,
         session_id.is_some(),
+        false,
     )?;
 
     if let Some(session_id) = session_id {
@@ -749,9 +769,86 @@ fn apply_relevance_gate(
     decisions
 }
 
+/// How many candidates answer a search that no candidate passed the gate for.
+const CLOSEST_MATCH_COUNT: usize = 3;
+
+/// The answer to an interactive search: the candidates that passed the gate,
+/// or, when none did, the closest few, marked as such. Never both.
+#[derive(Debug)]
+pub struct SearchAnswer {
+    pub results: Vec<SearchResult>,
+    pub closest_match: bool,
+}
+
+/// Turn the gate's decisions into an answer. Passing candidates go universal
+/// first, then ranked ones capped at `top_k`. When none passed and
+/// `closest_fallback` is set, the first `min(3, top_k)` candidates in
+/// search order stand in, whatever the gate said of them.
+///
+/// The hook never sets `closest_fallback`; `lore search` and MCP
+/// `search_patterns` always do. Pure so the decision is testable without a
+/// database.
+fn select_answer(
+    decisions: Vec<GateDecision>,
+    top_k: usize,
+    closest_fallback: bool,
+) -> SearchAnswer {
+    if closest_fallback && !decisions.iter().any(|d| d.passed) {
+        let results: Vec<SearchResult> = decisions
+            .into_iter()
+            .take(CLOSEST_MATCH_COUNT.min(top_k))
+            .map(|d| d.result)
+            .collect();
+        lore_debug!(
+            "search: no candidate passed the gate, {} closest matches",
+            results.len()
+        );
+        return SearchAnswer {
+            results,
+            closest_match: true,
+        };
+    }
+
+    // Partition to apply `top_k` to ranked non-universal rows only — universal
+    // rows remain uncapped — then flatten with universal ordered first.
+    let (mut universal, mut ranked): (Vec<_>, Vec<_>) = decisions
+        .into_iter()
+        .filter(|d| d.passed)
+        .map(|d| d.result)
+        .partition(|r| r.is_universal);
+    ranked.truncate(top_k);
+
+    lore_debug!(
+        "search: {} universal + {} ranked (top_k={top_k})",
+        universal.len(),
+        ranked.len(),
+    );
+
+    universal.append(&mut ranked);
+    SearchAnswer {
+        results: universal,
+        closest_match: false,
+    }
+}
+
+/// Gate `results` for an interactive search and decide between the strong
+/// matches and the closest-match fallback. `query_embedding` is the vector the
+/// results were searched with, or `None` for a text-only search.
+pub(crate) fn gate_or_closest(
+    db: &KnowledgeDB,
+    search: &config::SearchConfig,
+    query_embedding: Option<&[f32]>,
+    results: Vec<SearchResult>,
+) -> SearchAnswer {
+    let decisions = apply_relevance_gate(db, search, query_embedding, results);
+    select_answer(decisions, search.top_k, true)
+}
+
 /// What the search pipeline saw before sibling expansion, kept for the trace.
 #[derive(Default)]
 struct SearchTrace {
+    /// `true` when the answer is the closest-match fallback.
+    closest_match: bool,
     /// One row per hit the gate scored, in search order.
     candidates: Vec<trace::CandidateRecord>,
     /// `None` when the pipeline made no attempt to embed the query.
@@ -865,20 +962,52 @@ pub fn search_with_threshold(
     config: &Config,
     query: &str,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    search_pipeline_traced(db, embedder, config, query, query, &[], &[], true, false)
-        .map(|(results, phases, _)| (results, phases))
+    search_pipeline_traced(
+        db,
+        embedder,
+        config,
+        query,
+        query,
+        &[],
+        &[],
+        true,
+        false,
+        false,
+    )
+    .map(|(results, phases, _)| (results, phases))
 }
 
-/// [`search_with_threshold`] without the mismatch and embedding-failure
-/// warnings on stderr, for `lore search --json`.
-pub fn search_with_threshold_quiet(
+/// [`search_with_threshold`] for `lore search`: when no candidate passes the
+/// gate, the answer is the closest few, marked. `warn` prints the mismatch and
+/// embedding-failure warnings on stderr; `lore search --json` leaves it off.
+pub fn search_with_closest_fallback(
     db: &KnowledgeDB,
     embedder: &dyn Embedder,
     config: &Config,
     query: &str,
-) -> anyhow::Result<(Vec<SearchResult>, trace::Phases)> {
-    search_pipeline_traced(db, embedder, config, query, query, &[], &[], false, false)
-        .map(|(results, phases, _)| (results, phases))
+    warn: bool,
+) -> anyhow::Result<(SearchAnswer, trace::Phases)> {
+    search_pipeline_traced(
+        db,
+        embedder,
+        config,
+        query,
+        query,
+        &[],
+        &[],
+        warn,
+        false,
+        true,
+    )
+    .map(|(results, phases, trace)| {
+        (
+            SearchAnswer {
+                results,
+                closest_match: trace.closest_match,
+            },
+            phases,
+        )
+    })
 }
 
 /// U5-aware variant of [`search_with_threshold`] that passes an
@@ -946,6 +1075,7 @@ fn search_gated_traced(
         inferred_langs,
         true,
         trace,
+        false,
     )
 }
 
@@ -1031,6 +1161,7 @@ fn search_pipeline_traced(
     inferred_langs: &[String],
     warn_on_mismatch: bool,
     tracing: bool,
+    closest_fallback: bool,
 ) -> anyhow::Result<(Vec<SearchResult>, trace::Phases, SearchTrace)> {
     lore_debug!(
         "search: query={query:?} inferred={:?} hybrid={} top_k={}",
@@ -1111,38 +1242,24 @@ fn search_pipeline_traced(
             }
         }
     }
-    let mut candidates = if tracing {
-        scored_rows(&decisions)
+    let candidates = if tracing {
+        let mut rows = scored_rows(&decisions);
+        let ranked: Vec<SearchResult> = decisions
+            .iter()
+            .filter(|d| d.passed && !d.result.is_universal)
+            .map(|d| d.result.clone())
+            .collect();
+        mark_cut_by_top_k(&mut rows, &ranked, config.search.top_k);
+        rows
     } else {
         Vec::new()
     };
-    let results: Vec<_> = decisions
-        .into_iter()
-        .filter(|d| d.passed)
-        .map(|d| d.result)
-        .collect();
-
-    // Partition to apply `top_k` to ranked non-universal rows only — universal
-    // rows remain uncapped — then flatten with universal ordered first.
-    let (mut universal, mut ranked): (Vec<_>, Vec<_>) =
-        results.into_iter().partition(|r| r.is_universal);
-    if tracing {
-        mark_cut_by_top_k(&mut candidates, &ranked, config.search.top_k);
-    }
-    ranked.truncate(config.search.top_k);
-
-    lore_debug!(
-        "search: {} universal + {} ranked (top_k={})",
-        universal.len(),
-        ranked.len(),
-        config.search.top_k,
-    );
-
-    universal.append(&mut ranked);
+    let answer = select_answer(decisions, config.search.top_k, closest_fallback);
     Ok((
-        universal,
+        answer.results,
         phases,
         SearchTrace {
+            closest_match: answer.closest_match,
             candidates,
             embedding,
         },
@@ -1657,8 +1774,6 @@ fn snapshot_search_config(config: &Config) -> trace::ConfigSnapshot {
     trace::ConfigSnapshot {
         hybrid: config.search.hybrid,
         top_k: config.search.top_k,
-        min_relevance: config.search.min_relevance,
-        min_relevance_universal: config.search.effective_min_relevance_universal(),
         min_similarity: config.search.min_similarity,
         min_similarity_universal: config.search.effective_min_similarity_universal(),
         min_keyword: config.search.min_keyword,
@@ -1766,6 +1881,7 @@ fn emit_pre_tool_use_trace(
     let SearchTrace {
         candidates,
         embedding,
+        ..
     } = search_trace;
     let mut call_context = snapshot_call_context(cc, config);
     call_context.inferred_languages = inferred_langs.to_vec();
@@ -1805,6 +1921,7 @@ fn emit_post_tool_use_trace(
     let SearchTrace {
         candidates,
         embedding,
+        ..
     } = search_trace;
     let injected_ids: Vec<String> = injected.iter().map(|r| r.id.clone()).collect();
     let record = trace::TraceRecord::PostToolUse(trace::PostToolUseRecord {
@@ -2454,6 +2571,73 @@ mod tests {
         r.score_fts_fallback = None;
         r.score_fts_structural = Some(-2.0);
         assert_eq!(keyword_strength(&r), Some(2.0));
+    }
+
+    fn decisions(verdicts: &[bool]) -> Vec<GateDecision> {
+        verdicts
+            .iter()
+            .enumerate()
+            .map(|(i, passed)| GateDecision {
+                result: make_search_result(&format!("c{i}")),
+                similarity: None,
+                keyword: None,
+                passed: *passed,
+            })
+            .collect()
+    }
+
+    fn ids(answer: &SearchAnswer) -> Vec<&str> {
+        answer.results.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    #[test]
+    fn select_answer_keeps_only_the_passing_candidates_when_some_pass() {
+        let answer = select_answer(decisions(&[false, true, false, true]), 5, true);
+        assert!(!answer.closest_match);
+        assert_eq!(ids(&answer), ["c1", "c3"]);
+    }
+
+    #[test]
+    fn select_answer_returns_the_first_three_candidates_when_none_pass() {
+        let answer = select_answer(decisions(&[false; 6]), 5, true);
+        assert!(answer.closest_match);
+        assert_eq!(ids(&answer), ["c0", "c1", "c2"]);
+    }
+
+    #[test]
+    fn select_answer_returns_every_candidate_when_fewer_than_three_and_none_pass() {
+        let answer = select_answer(decisions(&[false, false]), 5, true);
+        assert!(answer.closest_match);
+        assert_eq!(ids(&answer), ["c0", "c1"]);
+    }
+
+    #[test]
+    fn select_answer_caps_the_closest_matches_at_top_k_below_three() {
+        let answer = select_answer(decisions(&[false; 4]), 2, true);
+        assert!(answer.closest_match);
+        assert_eq!(ids(&answer), ["c0", "c1"]);
+    }
+
+    #[test]
+    fn select_answer_with_no_candidates_is_empty() {
+        let answer = select_answer(Vec::new(), 5, true);
+        assert!(answer.results.is_empty());
+    }
+
+    #[test]
+    fn select_answer_without_the_fallback_returns_nothing_when_none_pass() {
+        let answer = select_answer(decisions(&[false; 4]), 5, false);
+        assert!(!answer.closest_match);
+        assert!(answer.results.is_empty());
+    }
+
+    #[test]
+    fn select_answer_caps_ranked_passes_at_top_k_and_puts_universal_first() {
+        let mut all = decisions(&[true, true, true, true]);
+        all[3].result.is_universal = true;
+        let answer = select_answer(all, 2, true);
+        assert!(!answer.closest_match);
+        assert_eq!(ids(&answer), ["c3", "c0", "c1"]);
     }
 
     #[test]

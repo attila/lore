@@ -26,7 +26,6 @@ model = "nomic-embed-text"
 [search]
 hybrid = true
 top_k = 5
-min_relevance = 0.6
 min_similarity = 0.61
 min_keyword = 1.0
 keyword_override = 12.0
@@ -89,12 +88,14 @@ of Ollama. A config needs either an `[ollama]` or an `[embedding]` table. With b
 | -------------------------- | -------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `hybrid`                   | bool           | `true`  | Enable hybrid search (FTS5 + vector via the embedding server). Set to `false` for FTS5-only search, which is faster but lacks semantic matching.                                                 |
 | `top_k`                    | usize          | `5`     | Number of top results to consider before sibling expansion and deduplication. Higher values inject more context per tool call.                                                                   |
-| `min_relevance`            | float          | `0.6`   | Score floor for MCP `search_patterns` results. The hook and `lore search` use the gate keys below.                                                                                               |
-| `min_relevance_universal`  | optional float | unset   | Unused; superseded by `min_similarity_universal`.                                                                                                                                                |
-| `min_similarity`           | float          | `0.61`  | Hook gate: lowest cosine similarity between the query and a chunk's stored vector for the chunk to be injected.                                                                                  |
+| `min_similarity`           | float          | `0.61`  | Gate: lowest cosine similarity between the query and a chunk's stored vector for the chunk to pass. The hook, `lore search` and MCP `search_patterns` share the gate.                            |
 | `min_similarity_universal` | optional float | unset   | The same floor for universal chunks. Inherits `min_similarity`.                                                                                                                                  |
 | `min_keyword`              | float          | `1.0`   | Hook gate without a query embedding: lowest keyword strength (negated BM25) a chunk needs, universal chunks included.                                                                            |
 | `keyword_override`         | optional float | `12.0`  | With a query embedding, a chunk whose keyword strength reaches this is injected whatever its similarity. Set it above any keyword score, such as `1000`, to leave similarity as the only way in. |
+
+Upgrading: lore refuses a configuration that still sets `min_relevance` or `min_relevance_universal`
+under `[search]`, naming the file. Delete the key; `min_similarity` and `min_similarity_universal`
+now decide.
 
 ### `[chunking]` Section
 
