@@ -3,14 +3,19 @@
 Lore is configured through a TOML file, environment variables, and CLI flags. This document is the
 complete reference for all available options.
 
+To upgrade from 0.6.0, remove `min_relevance` and `min_relevance_universal` from the `[search]`
+table, then run `lore ingest --force`. Lore refuses to load a configuration that still sets either
+key and names it. On an index built by 0.6.0 it refuses to search and tells you to run
+`lore ingest --force`.
+
 For guidance on tuning search and injection behaviour, see the
 [Hook Pipeline and Plugin Reference](hook-pipeline-reference.md).
 
 ## Configuration File
 
 The configuration file is `lore.toml`, created by `lore init`. Its default location follows the XDG
-Base Directory Specification (see [File Paths](#file-paths) below). `lore status` reports a config
-it cannot read or parse.
+Base Directory Specification (see [File Paths](#file-paths) below). `lore status` reports a
+configuration file it cannot read or parse.
 
 ### Complete Example
 
@@ -49,11 +54,11 @@ inbox_branch_prefix = "inbox/"
 
 ### Top-Level Fields
 
-| Field           | Type   | Required | Default            | Description                                                                                                                     |
-| --------------- | ------ | -------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge_dir` | path   | Yes      | Set by `lore init` | Directory containing your markdown pattern files. A git repository is recommended; see [Git Integration](#git-integration).     |
-| `database`      | path   | Yes      | Set by `lore init` | Path to the SQLite database file. This is a derived artefact, safe to delete and rebuild with `lore ingest --force`.            |
-| `bind`          | string | Yes      | `"localhost:3100"` | Bind address for a future TCP transport (not yet implemented; the Model Context Protocol (MCP) transport currently uses stdio). |
+| Field           | Type   | Required | Default            | Description                                                                                                                 |
+| --------------- | ------ | -------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge_dir` | path   | Yes      | Set by `lore init` | Directory containing your markdown pattern files. A git repository is recommended; see [Git Integration](#git-integration). |
+| `database`      | path   | Yes      | Set by `lore init` | Path to the SQLite database file. This is a derived artefact, safe to delete and rebuild with `lore ingest --force`.        |
+| `bind`          | string | Yes      | `"localhost:3100"` | Bind address for a future TCP transport (not yet implemented; the Model Context Protocol (MCP) transport uses stdio).       |
 
 Only files under `knowledge_dir` with a `.md` or `.markdown` extension are ingested. Other files
 (`.txt`, `.mdx`, `.rst`, and similar) are skipped without a warning, so they do not appear in search
@@ -71,8 +76,8 @@ file across the extension boundary, such as `.md` renamed to `.txt`, is treated 
 ### `[embedding]` Section
 
 This section points lore at an OpenAI-compatible embedding server, such as `llama-server`, in place
-of Ollama. A config needs either an `[ollama]` or an `[embedding]` table. With both, lore uses
-`[embedding]` and ignores `[ollama]`. [Embedding Servers](embedding-servers.md) sets one up.
+of Ollama. A configuration needs either an `[ollama]` or an `[embedding]` table. With both, lore
+uses `[embedding]` and ignores `[ollama]`. [Embedding Servers](embedding-servers.md) sets one up.
 
 | Field                               | Type                | Default  | Description                                                                                                                                                                                                                   |
 | ----------------------------------- | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -87,22 +92,18 @@ of Ollama. A config needs either an `[ollama]` or an `[embedding]` table. With b
 | Field                      | Type           | Default | Description                                                                                                                                                                                      |
 | -------------------------- | -------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `hybrid`                   | bool           | `true`  | Enable hybrid search (FTS5 + vector via the embedding server). Set to `false` for FTS5-only search, which is faster but lacks semantic matching.                                                 |
-| `top_k`                    | usize          | `5`     | Number of top results to consider before sibling expansion and deduplication. Higher values inject more context per tool call.                                                                   |
+| `top_k`                    | integer        | `5`     | Number of top results to consider before sibling expansion and deduplication. Higher values inject more context per tool call.                                                                   |
 | `min_similarity`           | float          | `0.61`  | Gate: lowest cosine similarity between the query and a chunk's stored vector for the chunk to pass. The hook, `lore search` and MCP `search_patterns` share the gate.                            |
 | `min_similarity_universal` | optional float | unset   | The same floor for universal chunks. Inherits `min_similarity`.                                                                                                                                  |
 | `min_keyword`              | float          | `1.0`   | Hook gate without a query embedding: lowest keyword strength (negated BM25) a chunk needs, universal chunks included.                                                                            |
 | `keyword_override`         | optional float | `12.0`  | With a query embedding, a chunk whose keyword strength reaches this is injected whatever its similarity. Set it above any keyword score, such as `1000`, to leave similarity as the only way in. |
 
-Upgrading: lore refuses a configuration that still sets `min_relevance` or `min_relevance_universal`
-under `[search]`, naming the file. Delete the key; `min_similarity` and `min_similarity_universal`
-now decide.
-
 ### `[chunking]` Section
 
-| Field        | Type   | Default     | Description                                                                                                                                                                                                                                                            |
-| ------------ | ------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `strategy`   | string | `"heading"` | Chunking strategy. Currently only `"heading"` is implemented, which splits markdown files on headings (`#` through `######`).                                                                                                                                          |
-| `max_tokens` | usize  | `1024`      | Lore does not split sections by tokens. An OpenAI-compatible embedding server gets at most `max_tokens × 3` characters of each section. If `llama-server` rejects that as too long, lore tries once more with `max_tokens × 2` characters. Ollama gets whole sections. |
+| Field        | Type    | Default     | Description                                                                                                                                                                                                                                                            |
+| ------------ | ------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `strategy`   | string  | `"heading"` | Chunking strategy. Only `"heading"` is implemented, which splits markdown files on headings (`#` through `######`).                                                                                                                                                    |
+| `max_tokens` | integer | `1024`      | Lore does not split sections by tokens. An OpenAI-compatible embedding server gets at most `max_tokens × 3` characters of each section. If `llama-server` rejects that as too long, lore tries once more with `max_tokens × 2` characters. Ollama gets whole sections. |
 
 ### `[trace]` Section
 
@@ -116,7 +117,7 @@ the wider feature context: privacy posture, maintenance behaviour, and the trace
 | `retain_days`             | integer | `30`    | Trace files older than this number of days are deleted on the next maintenance pass. Set to `0` to disable deletion entirely.                                                                           |
 | `gzip_older_than_days`    | integer | `7`     | Trace files older than this number of days are gzipped in place. Set to `0` to disable compression. Must be less than or equal to `retain_days` to be meaningful.                                       |
 | `include_full_command`    | bool    | `false` | When `true`, captures the full Bash command body in each trace record. Default redaction stores only the first whitespace-delimited head (e.g. `git` rather than `git push origin --force-with-lease`). |
-| `include_transcript_tail` | bool    | `false` | When `true`, includes the eager transcript-tail read (already capped at 32 KB by the hook adapter). Privacy-sensitive: surfaces in the `lore status` Trace block as an audit warning when enabled.      |
+| `include_transcript_tail` | bool    | `false` | When `true`, includes the last user message from the session transcript. Privacy-sensitive: surfaces in the `lore status` Trace block as an audit warning when enabled.                                 |
 
 ### `[git]` Section (Optional)
 
@@ -223,11 +224,8 @@ repository root.
   index. The same effective-empty signal fires when `knowledge_dir` is itself empty or does not
   exist on disk. In those cases, the warning names the missing or empty path so the recovery action
   is unambiguous. `lore status` surfaces the same state on its `Scan set:` line, and the MCP
-  `lore_status` tool reports `empty_knowledge_dir` and `knowledge_dir_status`
-  (`"populated" |
-  "empty" | "missing"`). See
-  [`docs/solutions/conventions/cli-behaviour-ladder-2026-05-10.md`](solutions/conventions/cli-behaviour-ladder-2026-05-10.md)
-  for the rationale.
+  `lore_status` tool reports `empty_knowledge_dir` and `knowledge_dir_status` (`"populated"`,
+  `"empty"` or `"missing"`).
 
 ### Debug output
 
@@ -317,15 +315,15 @@ These flags apply to all commands:
 | `lore trace why`   | `--recent <n>`      | Walk the trace directory newest-first and return the latest `n` records across all sessions. Compose with `--event` / `--tool` / `--agent` to filter the result set.                                                                                                                           |
 | `lore trace why`   | `--event <name>`    | Filter to records with this canonical event name (`PreToolUse`, `PostToolUse`, `SessionStart`, or `PostCompact`).                                                                                                                                                                              |
 | `lore trace why`   | `--tool <name>`     | Filter to records whose `call_context.tool_name` matches (`Edit`, `Write`, `Bash`, …). Applies to PreToolUse and PostToolUse records only.                                                                                                                                                     |
-| `lore trace why`   | `--agent <name>`    | Filter to records whose `agent` field matches. Today every record carries `agent: "claude-code"`; the filter is forward-compatible for future Cursor / opencode adapters that share the trace directory.                                                                                       |
+| `lore trace why`   | `--agent <name>`    | Filter to records whose `agent` field matches. Every record carries `agent: "claude-code"`.                                                                                                                                                                                                    |
 | `lore trace prune` | _(no flags)_        | Run an unbounded maintenance pass: compress files older than `gzip_older_than_days`, delete files older than `retain_days`, and bump the throttle state file. Honours the `[trace]` retention settings; no override flags. Reports per-file errors to stderr but exits `0` on partial success. |
 
 `--api-key-environment-variable-name <name>`, also for `openai-compatible` only, names the API key's
 environment variable. `openai-compatible` requires `--url` and `--model`. A missing or misplaced
 flag exits 2.
 
-`lore init` never rewrites an existing config: a flag that disagrees exits 1, naming the key and
-both values.
+`lore init` never rewrites an existing configuration file: a flag that disagrees exits 1, naming the
+key and both values.
 
 ## MCP Tool Input Limits
 
@@ -346,9 +344,9 @@ inputs are rejected with a `JSON-RPC` `-32000` error before any processing occur
 ## Per-Hook Trace Logging
 
 When tracing is enabled, every canonical hook event (PreToolUse, PostToolUse, SessionStart,
-PostCompact) appends one JSON Lines record to a per-session file under
-`$XDG_STATE_HOME/lore/traces/<session-id>.jsonl`. Inspect them with `lore trace why <session-id>` or
-pass through to `jq` via `lore trace why <session-id> --json`.
+PostCompact) appends one JSON Lines record to a per-session file. The file lives under
+`$XDG_STATE_HOME/lore/traces/` and takes its name from a hash of the session id. Inspect the records
+with `lore trace why <session-id>` or pass through to `jq` via `lore trace why <session-id> --json`.
 
 Tracing is _disabled by default_. Two opt-in surfaces share a single precedence: the `LORE_TRACE`
 environment variable overrides the persistent `[trace] enabled` configuration flag whenever the env
@@ -363,11 +361,7 @@ the operational surfaces that those knobs control.
 
 Truthy values: `1`, `true`, `yes`. Falsy values: `0`, `false`, `no`. All parsing is
 _case-sensitive_. Any other value, including the empty string, is treated as unset and falls through
-without a warning to `[trace] enabled`, matching the `LORE_DEBUG` fail-soft convention.
-
-See
-[`docs/solutions/conventions/env-var-plus-config-flag-coexistence-2026-05-15.md`](solutions/conventions/env-var-plus-config-flag-coexistence-2026-05-15.md)
-for the reusable convention this toggle codifies.
+without a warning to `[trace] enabled`, as `LORE_DEBUG` does.
 
 ### Maintenance
 
@@ -376,9 +370,7 @@ hours and capped at 100 files compressed plus 100 files deleted per run. Run `lo
 manually for an unbounded pass. Both writers bump the `.last_pruned_at` state file so the throttle
 stays honest.
 
-At the default knobs (`retain_days = 30`, `gzip_older_than_days = 7`) a heavy operator session-load
-produces around 30 to 60 MB of post-gzip trace data per operator. Tighten `retain_days` to budget
-less; widen it to retain more history for analysis.
+Lower `retain_days` to keep less trace data; raise it to keep more history for analysis.
 
 ### Privacy Posture
 
