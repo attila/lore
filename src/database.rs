@@ -444,46 +444,48 @@ impl KnowledgeDB {
     /// The indexed `title` is the file's title for every chunk of the file; a
     /// section heading is matched as part of the chunk body.
     ///
-    /// The query is sanitized before passing to FTS5 `MATCH` so that
-    /// arbitrary user input (file paths, dotted names, etc.) never crashes.
+    /// The query is cleaned by [`sanitize_fts_query`] before it reaches FTS5
+    /// `MATCH`; an expression FTS5 still rejects is retried as plain words.
     pub fn search_fts(&self, query: &str, limit: usize) -> anyhow::Result<Vec<SearchResult>> {
         let query = sanitize_fts_query(query);
         if query.is_empty() {
             return Ok(Vec::new());
         }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT c.id, c.title, c.body, c.tags, c.source_file, c.heading_path,
-                    bm25(patterns_fts, 10.0, 1.0, 5.0, 0.0) AS score, c.is_universal,
-                    c.applies_when_json, c.language_json
-             FROM patterns_fts f
-             JOIN chunks c ON c.id = f.chunk_id
-             WHERE patterns_fts MATCH ?1
-             ORDER BY score
-             LIMIT ?2",
-        )?;
+        retry_flattened(&query, |expr| {
+            let mut stmt = self.conn.prepare(
+                "SELECT c.id, c.title, c.body, c.tags, c.source_file, c.heading_path,
+                        bm25(patterns_fts, 10.0, 1.0, 5.0, 0.0) AS score, c.is_universal,
+                        c.applies_when_json, c.language_json
+                 FROM patterns_fts f
+                 JOIN chunks c ON c.id = f.chunk_id
+                 WHERE patterns_fts MATCH ?1
+                 ORDER BY score
+                 LIMIT ?2",
+            )?;
 
-        #[allow(clippy::cast_possible_wrap)]
-        let limit_i64 = limit as i64;
-        let rows = stmt.query_map(params![query, limit_i64], |row| {
-            Ok(SearchResult {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                body: row.get(2)?,
-                tags: row.get(3)?,
-                source_file: row.get(4)?,
-                heading_path: row.get(5)?,
-                score: row.get(6)?,
-                is_universal: row.get::<_, i64>(7)? != 0,
-                applies_when_json: row.get::<_, Option<String>>(8)?,
-                language_json: row.get::<_, Option<String>>(9)?,
-                score_fts_fallback: None,
-                score_fts_structural: None,
-                score_vector: None,
-            })
-        })?;
+            #[allow(clippy::cast_possible_wrap)]
+            let limit_i64 = limit as i64;
+            let rows = stmt.query_map(params![expr, limit_i64], |row| {
+                Ok(SearchResult {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    body: row.get(2)?,
+                    tags: row.get(3)?,
+                    source_file: row.get(4)?,
+                    heading_path: row.get(5)?,
+                    score: row.get(6)?,
+                    is_universal: row.get::<_, i64>(7)? != 0,
+                    applies_when_json: row.get::<_, Option<String>>(8)?,
+                    language_json: row.get::<_, Option<String>>(9)?,
+                    score_fts_fallback: None,
+                    score_fts_structural: None,
+                    score_vector: None,
+                })
+            })?;
 
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
     }
 
     /// The stored embedding of one chunk, or `None` when the chunk has no
@@ -589,21 +591,23 @@ impl KnowledgeDB {
             return Ok(Vec::new());
         }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT c.id, c.title, c.body, c.tags, c.source_file, c.heading_path,
-                    bm25(patterns_fts, 10.0, 1.0, 5.0, 0.0) AS score, c.is_universal,
-                    c.applies_when_json, c.language_json
-             FROM patterns_fts f
-             JOIN chunks c ON c.id = f.chunk_id
-             WHERE patterns_fts MATCH ?1
-               AND c.language_json IS NULL
-             ORDER BY score
-             LIMIT ?2",
-        )?;
-        #[allow(clippy::cast_possible_wrap)]
-        let limit_i64 = limit as i64;
-        let rows = stmt.query_map(params![match_expr, limit_i64], read_search_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        retry_flattened(&match_expr, |expr| {
+            let mut stmt = self.conn.prepare(
+                "SELECT c.id, c.title, c.body, c.tags, c.source_file, c.heading_path,
+                        bm25(patterns_fts, 10.0, 1.0, 5.0, 0.0) AS score, c.is_universal,
+                        c.applies_when_json, c.language_json
+                 FROM patterns_fts f
+                 JOIN chunks c ON c.id = f.chunk_id
+                 WHERE patterns_fts MATCH ?1
+                   AND c.language_json IS NULL
+                 ORDER BY score
+                 LIMIT ?2",
+            )?;
+            #[allow(clippy::cast_possible_wrap)]
+            let limit_i64 = limit as i64;
+            let rows = stmt.query_map(params![expr, limit_i64], read_search_row)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
     }
 
     /// FTS5 search restricted to patterns whose declared `language_json`
@@ -658,16 +662,18 @@ impl KnowledgeDB {
              LIMIT ?2",
         );
 
-        let mut stmt = self.conn.prepare(&sql)?;
-        #[allow(clippy::cast_possible_wrap)]
-        let limit_i64 = limit as i64;
-        let mut binds: Vec<&dyn rusqlite::types::ToSql> =
-            vec![&match_expr as &dyn rusqlite::types::ToSql, &limit_i64];
-        for lang in inferred_langs {
-            binds.push(lang as &dyn rusqlite::types::ToSql);
-        }
-        let rows = stmt.query_map(binds.as_slice(), read_search_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        retry_flattened(&match_expr, |expr| {
+            let mut stmt = self.conn.prepare(&sql)?;
+            #[allow(clippy::cast_possible_wrap)]
+            let limit_i64 = limit as i64;
+            let mut binds: Vec<&dyn rusqlite::types::ToSql> =
+                vec![&expr as &dyn rusqlite::types::ToSql, &limit_i64];
+            for lang in inferred_langs {
+                binds.push(lang as &dyn rusqlite::types::ToSql);
+            }
+            let rows = stmt.query_map(binds.as_slice(), read_search_row)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
     }
 
     /// Vector similarity search with the structural language gate
@@ -1119,32 +1125,59 @@ impl KnowledgeDB {
 
 /// Make arbitrary user input safe for FTS5 `MATCH`.
 ///
-/// FTS5 crashes on dots, slashes, colons, braces, quotes, asterisks, and
-/// carets. This function replaces those characters with spaces, strips
-/// leading minus from terms (FTS5 `NOT` operator), then collapses runs of
-/// whitespace and trims.
-///
-/// Parentheses and the keywords `AND`, `OR`, `NOT` are preserved so that
-/// callers (like the hook pipeline) can construct structured FTS5 queries
-/// with grouping. Raw user input from `lore search` never contains these
-/// operators in a meaningful way, so preserving them is safe.
+/// Every ASCII character that is not a letter, digit, underscore, parenthesis
+/// or whitespace becomes a space; non-ASCII characters are kept, as FTS5
+/// treats them as word characters. Parentheses and the keywords `AND`, `OR`,
+/// `NOT` are preserved so callers (like the hook pipeline) can pass
+/// structured queries with grouping.
 pub fn sanitize_fts_query(query: &str) -> String {
     let cleaned: String = query
         .chars()
-        .map(|c| match c {
-            '.' | '/' | '\\' | ':' | '{' | '}' | '[' | ']' | '"' | '\'' | '*' | '^' | '-' => ' ',
-            _ => c,
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '_' | '(' | ')') {
+                ' '
+            } else {
+                c
+            }
         })
         .collect();
 
-    // Strip leading minus from each term (FTS5 treats it as a NOT operator).
-    let result: Vec<&str> = cleaned
-        .split_whitespace()
-        .map(|term| term.trim_start_matches('-'))
-        .filter(|term| !term.is_empty())
-        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
-    result.join(" ")
+/// Run `run` on a cleaned FTS5 expression; when FTS5 rejects it with a syntax
+/// error (unbalanced parenthesis, dangling operator), run it once more with
+/// parentheses and operator words removed. Any other error is returned
+/// unchanged, as is the flattened query's error if that fails too.
+fn retry_flattened(
+    expr: &str,
+    run: impl Fn(&str) -> anyhow::Result<Vec<SearchResult>>,
+) -> anyhow::Result<Vec<SearchResult>> {
+    let first = match run(expr) {
+        Ok(results) => return Ok(results),
+        Err(e) if is_fts_syntax_error(&e) => e,
+        Err(e) => return Err(e),
+    };
+    let flat = expr
+        .replace(['(', ')'], " ")
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "AND" | "OR" | "NOT" | "NEAR"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.is_empty() {
+        return Ok(Vec::new());
+    }
+    if flat == expr {
+        return Err(first);
+    }
+    run(&flat)
+}
+
+fn is_fts_syntax_error(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(_, Some(msg))) if msg.starts_with("fts5: syntax error")
+    )
 }
 
 /// Current on-disk schema version. Bumped when `CHUNKS_DDL`, the virtual-
@@ -2929,6 +2962,243 @@ mod tests {
     #[test]
     fn sanitize_asterisk_and_caret() {
         assert_eq!(sanitize_fts_query("foo* ^bar"), "foo bar");
+    }
+
+    fn punctuation_test_db() -> KnowledgeDB {
+        let db = open_memory_db();
+        db.init().unwrap();
+        db.ensure_vector_table(4).unwrap();
+        db.insert_chunk(
+            &make_chunk(
+                "c1",
+                "Commit messages",
+                "How are commit messages written here? Use conventional commits. Caf\u{e9} notes.",
+                "commits.md",
+            ),
+            None,
+        )
+        .unwrap();
+        db.insert_chunk(
+            &make_chunk("c2", "Undeclared", "alpha beta gamma delta", "other.md"),
+            None,
+        )
+        .unwrap();
+        db.insert_chunk(
+            &make_chunk("c3", "Other", "lang beta only", "third.md"),
+            None,
+        )
+        .unwrap();
+        db
+    }
+
+    fn assert_no_fts_error(db: &KnowledgeDB, query: &str) {
+        db.search_fts(query, 10)
+            .unwrap_or_else(|e| panic!("search_fts({query:?}) failed: {e}"));
+        db.search_hybrid(query, None, 10)
+            .unwrap_or_else(|e| panic!("search_hybrid({query:?}) failed: {e}"));
+        let terms = vec![query.to_string(), format!("w{query}w")];
+        let langs = vec![query.to_string(), "rust".to_string()];
+        db.search_fts_fallback(&terms, &langs, 10)
+            .unwrap_or_else(|e| panic!("search_fts_fallback({query:?}) failed: {e}"));
+        db.search_fts_structural(&terms, &langs, 10)
+            .unwrap_or_else(|e| panic!("search_fts_structural({query:?}) failed: {e}"));
+    }
+
+    #[test]
+    fn every_printable_ascii_character_searches_without_error() {
+        let db = punctuation_test_db();
+        for code in 0x20_u8..=0x7E {
+            let c = char::from(code);
+            for query in [
+                c.to_string(),
+                format!("{c}{c}"),
+                format!("commit{c}messages"),
+                format!("{c}commit messages{c}"),
+                format!("commit {c} messages"),
+                format!("how are commit messages written here{c}"),
+            ] {
+                assert_no_fts_error(&db, &query);
+            }
+        }
+    }
+
+    #[test]
+    fn stray_and_unbalanced_brackets_search_without_error() {
+        let db = punctuation_test_db();
+        for query in [
+            "(",
+            ")",
+            "((",
+            "))",
+            ")(",
+            "(commit",
+            "commit)",
+            "(commit messages",
+            "commit messages)",
+            "((commit) messages",
+            "commit (messages))",
+            "()",
+            "( )",
+            "{commit",
+            "[commit",
+            "commit}]",
+            "(commit OR",
+            "OR (commit",
+            "AND )",
+        ] {
+            assert_no_fts_error(&db, query);
+        }
+    }
+
+    #[test]
+    fn operator_words_in_every_position_search_without_error() {
+        let db = punctuation_test_db();
+        for word in ["AND", "OR", "NOT", "NEAR"] {
+            for query in [
+                word.to_string(),
+                format!("{word} commit"),
+                format!("commit {word}"),
+                format!("commit {word} messages"),
+                format!("{word} {word}"),
+                format!("({word})"),
+                format!("commit {word} (messages)"),
+                format!("{word}(commit messages)"),
+                format!("commit NEAR/2 {word}"),
+                format!("{word} commit {word} messages {word}"),
+            ] {
+                assert_no_fts_error(&db, &query);
+            }
+        }
+    }
+
+    #[test]
+    fn typed_question_returns_the_matching_note() {
+        let db = punctuation_test_db();
+        let results = db
+            .search_hybrid("how are commit messages written here?", None, 10)
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "c1");
+    }
+
+    #[test]
+    fn decomposed_accent_query_matches_composed_note() {
+        let db = punctuation_test_db();
+        let results = db.search_fts("cafe\u{301}", 10).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "c1");
+    }
+
+    #[test]
+    fn structured_hook_query_keeps_boolean_semantics() {
+        let db = punctuation_test_db();
+        let mut ids: Vec<String> = db
+            .search_fts("lang AND (alpha OR only)", 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["c3"]);
+
+        let mut ids: Vec<String> = db
+            .search_fts("beta AND (alpha OR only)", 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["c2", "c3"]);
+    }
+
+    #[test]
+    fn structured_fallback_query_keeps_boolean_semantics() {
+        let db = open_memory_db();
+        db.init().unwrap();
+        db.insert_chunk(&make_chunk("a", "A", "lang alpha", "a.md"), None)
+            .unwrap();
+        db.insert_chunk(&make_chunk("b", "B", "lang only", "b.md"), None)
+            .unwrap();
+        db.insert_chunk(&make_chunk("n", "N", "lang unrelated", "n.md"), None)
+            .unwrap();
+        let terms = vec!["alpha".to_string(), "only".to_string()];
+        let langs = vec!["lang".to_string()];
+        let mut ids: Vec<String> = db
+            .search_fts_fallback(&terms, &langs, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn retry_flattened_returns_a_non_syntax_error_after_one_run() {
+        let calls = std::cell::Cell::new(0);
+        let err = retry_flattened("(a OR b", |_| {
+            calls.set(calls.get() + 1);
+            Err(anyhow::anyhow!("disk on fire"))
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "disk on fire");
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn retry_flattened_retries_a_syntax_error_once() {
+        let db = punctuation_test_db();
+        let calls = std::cell::Cell::new(0);
+        let results = retry_flattened("(commit AND (messages", |expr| {
+            calls.set(calls.get() + 1);
+            let mut stmt = db.conn.prepare(
+                "SELECT c.id, c.title, c.body, c.tags, c.source_file, c.heading_path,
+                        0.0, c.is_universal, c.applies_when_json, c.language_json
+                 FROM patterns_fts f JOIN chunks c ON c.id = f.chunk_id
+                 WHERE patterns_fts MATCH ?1",
+            )?;
+            let rows = stmt.query_map(params![expr], read_search_row)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn operator_only_query_returns_empty_without_error() {
+        let db = punctuation_test_db();
+        for query in ["OR", "AND )"] {
+            let expr = sanitize_fts_query(query);
+            let results = retry_flattened(&expr, |expr| {
+                db.conn
+                    .query_row(
+                        "SELECT count(*) FROM patterns_fts WHERE patterns_fts MATCH ?1",
+                        params![expr],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map(|_| Vec::new())
+                    .map_err(Into::into)
+            })
+            .unwrap();
+            assert!(results.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn unbalanced_query_returns_results_through_the_retry() {
+        let db = punctuation_test_db();
+        let results = db.search_fts("(commit AND (messages", 10).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "c1");
+        let results = db.search_fts("alpha OR", 10).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "c2");
+    }
+
+    #[test]
+    fn sanitize_keeps_non_ascii_and_underscore() {
+        assert_eq!(sanitize_fts_query("café, naïve! a_b?"), "café naïve a_b");
     }
 
     #[test]

@@ -196,15 +196,13 @@ and do not match.
 
 ### Query Sanitisation
 
-Before the query reaches FTS5, special characters are replaced with spaces to prevent syntax errors.
-The following characters are stripped:
-
-> `. / \ : { } [ ] " ' * ^ -`
-
-Leading minus signs on terms are also stripped (FTS5 interprets them as the `NOT` operator).
+Before the query reaches FTS5, every punctuation mark or symbol in the basic Latin character set,
+other than the underscore and parentheses, becomes a space. Letters, digits and characters outside
+that set are kept.
 
 Parentheses and the keywords `AND`, `OR`, and `NOT` are preserved, allowing the hook to construct
-structured queries such as `rust AND (validate OR email)`.
+structured queries such as `rust AND (validate OR email)`. If FTS5 rejects the expression, the
+search runs once more as plain words.
 
 ## Vector Search
 
