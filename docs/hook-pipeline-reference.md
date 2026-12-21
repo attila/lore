@@ -87,10 +87,11 @@ hook:
 6. **Trace write.** The hook writes a trace record when `Config::trace_enabled()` is true (either
    `[trace] enabled = true` in `lore.toml`, or `LORE_TRACE=1` in the env). It appends one JSON Lines
    record to `$XDG_STATE_HOME/lore/traces/<session-id>.jsonl`, capturing the call context, query,
-   candidate set with pre-fusion component scores, injected ids, and total duration. The write is
-   fire-and-forget: failures degrade to `LORE_DEBUG`-gated stderr and the hook returns its normal
-   payload. `SessionStart`, `PostToolUse`, and `PostCompact` use the same slot (after their main
-   decision, before return). Inspect the records with `lore trace why`.
+   candidate set with scores, injected ids, and total duration. The candidate set covers every hit
+   the relevance gate scored, including those it dropped, with their cosine similarity and keyword
+   strength. The write is fire-and-forget: failures degrade to `LORE_DEBUG`-gated stderr and the
+   hook returns its normal payload. `SessionStart`, `PostToolUse`, and `PostCompact` use the same
+   slot (after their main decision, before return). Inspect the records with `lore trace why`.
 7. Formats the results as imperative directives and returns them in `additionalContext`
 
 The output format groups chunks by source file:
@@ -417,11 +418,11 @@ ingestion and embeds chunks still missing a vector. It does not recreate the tab
    ```
 
    Tracing must be enabled: either set `[trace] enabled = true` in `lore.toml` or run with
-   `LORE_TRACE=1` in the environment. Each record captures the call context, extracted query,
-   candidate list with pre-fusion component scores, the final injected set, and per-phase timings.
-   Records persist across sessions and can be filtered with `--event`, `--tool`, `--agent`, and
-   `--recent`. See [Per-Hook Trace Logging](configuration.md#per-hook-trace-logging) in the
-   Configuration Reference for the full setup.
+   `LORE_TRACE=1` in the environment. Each record captures the call context, extracted query, scored
+   candidates (dropped ones included), the final injected set, and per-phase timings. Records
+   persist across sessions and can be filtered with `--event`, `--tool`, `--agent`, and `--recent`.
+   See [Per-Hook Trace Logging](configuration.md#per-hook-trace-logging) in the Configuration
+   Reference for the full setup.
 
    This is the primary diagnostic for the question of why a pattern did not surface. It answers that
    question across an entire session, not only the call you happen to be watching live. The trace

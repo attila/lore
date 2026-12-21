@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Trace records list every candidate the relevance gate scored, with its cosine similarity and
+  keyword strength, and mark candidates dropped by the gate, `top_k`, the predicate filter or
+  deduplication; the record also states whether the query was embedded. (#92)
 - Rank only a file's own title as a title match, so a section heading shared by many files no longer
   pulls them in; existing indexes, including v2 and v3, must be rebuilt once with
   `lore ingest --force`. (#89)

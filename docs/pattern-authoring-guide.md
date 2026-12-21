@@ -835,10 +835,10 @@ lore trace why <session-id> --tool Edit --json | jq      # filter + structured
 lore trace why --recent 20 --event PreToolUse            # across sessions
 ```
 
-Each record captures the extracted query and every candidate considered, with its pre-fusion
-component scores (FTS-fallback, FTS-structural, vector). It also captures the combined score after
-Reciprocal Rank Fusion (RRF), the predicate outcome, the deduplication decision, the final
-`injected` set, and per-phase timing.
+Each record captures the extracted query and every candidate considered. Candidates include the
+gate's scores and the hits below the gate, with their pre-fusion component scores (FTS-fallback,
+FTS-structural, vector). It also captures the combined score after Reciprocal Rank Fusion (RRF), the
+predicate outcome, the deduplication decision, the final `injected` set, and per-phase timing.
 
 Records persist until the retention horizon (default 30 days). You can investigate why your pattern
 did not surface on the call three minutes ago, without rerunning anything. See

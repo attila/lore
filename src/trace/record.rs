@@ -16,9 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Current JSONL record schema. Bumped only when a future reader cannot
-/// tolerate the older shape.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current JSONL record schema.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Canonical agent identifier for the Claude Code adapter. Future adapters
 /// (Cursor, opencode, …) ride into the same trace directory under their own
@@ -83,7 +82,9 @@ impl TraceRecord {
 }
 
 /// PreToolUse trace record — captured after dedup, before
-/// `format_imperative` emits the injected context.
+/// `format_imperative` emits the injected context. `candidates` holds every
+/// hit the relevance gate scored, passed or not, plus every sibling chunk
+/// expansion added, whether or not it was finally injected.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreToolUseRecord {
     pub schema_version: u32,
@@ -169,6 +170,15 @@ pub struct CallContextSnapshot {
 }
 
 /// One per-candidate row inside [`PreToolUseRecord::candidates`] etc.
+///
+/// A row for a hit the gate scored carries the search scores,
+/// `similarity` and `keyword_strength`. A row for a sibling chunk pulled in by
+/// expansion was never scored: `score_fts_fallback`, `score_fts_structural`,
+/// `score_vector`, `similarity` and `keyword_strength` are `None`,
+/// `score_combined` is `0.0`, and `above_threshold` is `true`.
+///
+/// A below-gate hit that sibling expansion pulls back in keeps its scored row
+/// and `above_threshold = false`, even when it is injected.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateRecord {
     pub chunk_id: String,
@@ -183,8 +193,24 @@ pub struct CandidateRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score_vector: Option<f64>,
     pub score_combined: f64,
+    /// Cosine similarity of the query to the chunk's stored vector, the gate's
+    /// first score. `None` when the query was not embedded or the chunk has no
+    /// stored vector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity: Option<f64>,
+    /// Negated BM25 score of the keyword branch that found the chunk, the
+    /// gate's second score. `None` when no keyword branch found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword_strength: Option<f64>,
     pub predicate_outcome: PredicateOutcome,
+    /// Whether the relevance gate passed the hit.
     pub above_threshold: bool,
+    /// The hit passed the gate but ranked beyond `top_k` among non-universal
+    /// hits. Sibling expansion can still inject such a chunk. Sibling rows
+    /// that expansion added, which the gate never scored, are always `false`.
+    #[serde(default)]
+    pub cut_by_top_k: bool,
+    /// The chunk reached the dedup step and was dropped as already injected.
     pub deduped: bool,
 }
 
@@ -230,8 +256,15 @@ fn ollama_provider() -> String {
     "ollama".to_string()
 }
 
-/// Ollama embedding state — captured per-record when the search path
-/// attempted to embed the query.
+/// Embedding state — captured per-record when the search path called the
+/// embedder; `None` on the record when it made no call (hybrid search off, no
+/// vector table, or a model or probe mismatch found before embedding).
+/// `embedding_succeeded: true` with `embedding_dims` means the embedder
+/// returned a vector whose width the index accepted and the search used.
+/// `embedding_succeeded: false` means the embedder failed, or returned a
+/// vector the search discarded because its width differs from the index's; the
+/// failure case has no `embedding_dims`, the width-mismatch case carries the
+/// returned width.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OllamaState {
     pub embedding_succeeded: bool,
@@ -263,8 +296,13 @@ pub struct Phases {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PredicateOutcome {
-    /// Pattern has no `applies_when` declaration; the candidate is admitted
-    /// by the predicate filter unconditionally.
+    /// The predicate filter never ran for this candidate: the gate dropped it
+    /// and sibling expansion did not pull it back in, or the search path has
+    /// no predicate filter.
+    NotEvaluated,
+    /// The candidate reached the predicate filter and none ran: the pattern
+    /// has no `applies_when` declaration, or it is not universal and the
+    /// filter skips it. The filter admits it unconditionally.
     NoPredicate,
     /// Predicate evaluated truthy; the candidate is admitted.
     Matched,
@@ -302,8 +340,11 @@ mod tests {
                 score_fts_structural: None,
                 score_vector: Some(0.82),
                 score_combined: 0.78,
+                similarity: Some(0.71),
+                keyword_strength: Some(2.5),
                 predicate_outcome: PredicateOutcome::NoPredicate,
                 above_threshold: true,
+                cut_by_top_k: false,
                 deduped: false,
             }],
             injected: vec!["chunk1".to_string()],
@@ -341,6 +382,85 @@ mod tests {
         let parsed: TraceRecord = serde_json::from_str(&json).unwrap();
         let rejson = serde_json::to_string(&parsed).unwrap();
         assert_eq!(json, rejson);
+    }
+
+    #[test]
+    fn new_candidate_fields_survive_a_round_trip() {
+        let mut record = sample_pre_tool_use();
+        let TraceRecord::PreToolUse(r) = &mut record else {
+            unreachable!()
+        };
+        r.candidates[0].above_threshold = false;
+        r.candidates[0].cut_by_top_k = true;
+        r.candidates[0].deduped = true;
+        let json = serde_json::to_string(&record).unwrap();
+        let TraceRecord::PreToolUse(parsed) = serde_json::from_str(&json).unwrap() else {
+            panic!("expected a PreToolUse record");
+        };
+        let c = &parsed.candidates[0];
+        assert_eq!(parsed.schema_version, SCHEMA_VERSION);
+        assert_eq!(c.similarity, Some(0.71));
+        assert_eq!(c.keyword_strength, Some(2.5));
+        assert!(!c.above_threshold);
+        assert!(c.cut_by_top_k);
+        assert!(c.deduped);
+    }
+
+    #[test]
+    fn not_evaluated_round_trips_and_old_names_still_parse() {
+        let json = serde_json::to_string(&PredicateOutcome::NotEvaluated).unwrap();
+        assert_eq!(json, "\"not_evaluated\"");
+        for (name, want) in [
+            ("no_predicate", PredicateOutcome::NoPredicate),
+            ("matched", PredicateOutcome::Matched),
+            ("suppressed", PredicateOutcome::Suppressed),
+        ] {
+            let got: PredicateOutcome = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn a_version_1_pre_tool_use_line_without_the_new_fields_parses() {
+        let json = r#"{
+            "event": "PreToolUse",
+            "schema_version": 1,
+            "ts": "2026-05-15T14:23:01.234Z",
+            "session_id": "abc-123",
+            "agent": "claude-code",
+            "call_context": {"tool_name": "Bash"},
+            "query": "git",
+            "candidates": [{
+                "chunk_id": "c1",
+                "source_file": "workflows/git.md",
+                "is_universal": false,
+                "has_predicate": false,
+                "has_language_declaration": false,
+                "score_combined": 0.0,
+                "predicate_outcome": "no_predicate",
+                "above_threshold": true,
+                "deduped": false
+            }],
+            "injected": ["c1"],
+            "config": {
+                "hybrid": true,
+                "top_k": 5,
+                "min_relevance": 0.6,
+                "min_relevance_universal": 0.6,
+                "embedder_model": "nomic-embed-text"
+            },
+            "duration_ms": 4,
+            "phases": {}
+        }"#;
+        let TraceRecord::PreToolUse(r) = serde_json::from_str(json).unwrap() else {
+            panic!("expected a PreToolUse record");
+        };
+        assert_eq!(r.schema_version, 1);
+        let c = &r.candidates[0];
+        assert_eq!(c.similarity, None);
+        assert_eq!(c.keyword_strength, None);
+        assert!(!c.cut_by_top_k);
+        assert!(r.ollama.is_none());
     }
 
     #[test]
