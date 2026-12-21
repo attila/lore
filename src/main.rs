@@ -1006,21 +1006,35 @@ fn cmd_search(
     let db = KnowledgeDB::open(&config.database)?;
     db.init()?;
 
-    let (results, _phases) = if json {
-        hook::search_with_threshold_quiet(&db, &embedder, &config, query)?
-    } else {
-        hook::search_with_threshold(&db, &embedder, &config, query)?
-    };
-    lore_debug!("search: {} results", results.len());
+    let (answer, _phases) =
+        hook::search_with_closest_fallback(&db, &embedder, &config, query, !json)?;
+    let closest = answer.closest_match;
+    let results = answer.results;
+    lore_debug!(
+        "search: {} results (closest match: {closest})",
+        results.len()
+    );
 
     if json {
-        println!("{}", serde_json::to_string(&results)?);
+        let rows = results
+            .iter()
+            .map(|r| {
+                let mut row = serde_json::to_value(r)?;
+                row["closest_match"] = closest.into();
+                Ok(row)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        println!("{}", serde_json::to_string(&rows)?);
     } else if results.is_empty() {
         eprintln!("No results found.");
     } else {
+        if closest {
+            eprintln!("No strong matches. Closest matches:");
+        }
         for (i, r) in results.iter().enumerate() {
             println!("\n{}", "─".repeat(60));
-            println!("[{}] {}", i + 1, r.title);
+            let marker = if closest { " (closest match)" } else { "" };
+            println!("[{}] {}{marker}", i + 1, r.title);
             println!("    source: {}", r.source_file);
             if !r.heading_path.is_empty() {
                 println!("    path:   {}", r.heading_path);
@@ -1097,7 +1111,16 @@ fn cmd_hook_inner(config_path: &Path) -> anyhow::Result<()> {
         input.tool_name.as_deref().unwrap_or("none"),
     );
 
-    let config = Config::load(config_path)?;
+    let config = match Config::load(config_path) {
+        Ok(config) => config,
+        Err(e) => {
+            if input.hook_event_name == "SessionStart" && config_path.exists() {
+                let output = hook::HookOutput::config_error(&input.hook_event_name, &e.to_string());
+                println!("{}", serde_json::to_string(&output)?);
+            }
+            return Err(e);
+        }
+    };
     let embedder = EmbeddingBackend::from_config(&config);
     let db = KnowledgeDB::open(&config.database)?;
     db.init()?;

@@ -2069,7 +2069,7 @@ fn the_session_start_trace_records_the_ollama_host_and_model() {
 }
 
 /// A config written by hand: no `dimensions` in `[ollama]`, no `[trace]` and
-/// no `min_relevance_universal`.
+/// no `min_similarity_universal`.
 const HAND_WRITTEN_OLLAMA_CONFIG: &str = r#"knowledge_dir = "KNOWLEDGE_DIR"
 database = "DATABASE"
 bind = "localhost:3100"
@@ -2081,7 +2081,6 @@ model = "nomic-embed-text"
 [search]
 hybrid = true
 top_k = 5
-min_relevance = 0.5
 min_similarity = -1.0
 min_keyword = 0.0
 
@@ -2957,4 +2956,209 @@ fn embedding_dimensions_the_model_does_not_return_refuse_and_name_the_table() {
              [embedding] dimensions is 1024. Set [embedding] dimensions to 768 or \"auto\", \
              or configure a model that returns 1024-dimension vectors.\n"
         ));
+}
+
+/// A project whose model cannot embed, so searches use the keyword gate.
+fn keyword_gate_project(min_keyword: f64) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempdir().unwrap();
+    let knowledge_dir = tmp.path().join("knowledge");
+    fs::create_dir_all(&knowledge_dir).unwrap();
+    seed_patterns(&knowledge_dir);
+    git_init(&knowledge_dir);
+    commit_all(&knowledge_dir);
+    let mut config = Config::default_with(
+        knowledge_dir.clone(),
+        tmp.path().join("knowledge.db"),
+        "nomic-embed-text",
+    );
+    config.ollama.as_mut().unwrap().host = "http://127.0.0.1:1".to_string();
+    config.search.min_keyword = min_keyword;
+    let config_path = tmp.path().join("lore.toml");
+    config.save(&config_path).unwrap();
+    let db = KnowledgeDB::open(&config.database).unwrap();
+    db.init().unwrap();
+    let (result, _) = ingest_logged(&db, &FakeEmbedder::new(), &knowledge_dir);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    (tmp, config_path)
+}
+
+#[test]
+fn search_json_marks_every_result_as_a_strong_match_when_the_gate_passes() {
+    let (_tmp, config_path) = keyword_gate_project(0.0);
+    let output = lore()
+        .args([
+            "search",
+            "--json",
+            "--config",
+            config_path.to_str().unwrap(),
+            "error propagation",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let results: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let results = results.as_array().unwrap();
+    assert!(!results.is_empty());
+    assert!(
+        results.iter().all(|r| r["closest_match"] == false),
+        "{results:?}"
+    );
+}
+
+#[test]
+fn search_json_marks_the_closest_matches_when_nothing_passes_the_gate() {
+    let (_tmp, config_path) = keyword_gate_project(1000.0);
+    let output = lore()
+        .args([
+            "search",
+            "--json",
+            "--config",
+            config_path.to_str().unwrap(),
+            "error propagation",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let results: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let results = results.as_array().unwrap();
+    assert!(!results.is_empty() && results.len() <= 3, "{results:?}");
+    assert!(
+        results.iter().all(|r| r["closest_match"] == true),
+        "{results:?}"
+    );
+}
+
+#[test]
+fn search_plain_announces_the_closest_matches_on_stderr() {
+    use predicates::prelude::*;
+
+    let (_tmp, config_path) = keyword_gate_project(1000.0);
+    lore()
+        .args([
+            "search",
+            "--config",
+            config_path.to_str().unwrap(),
+            "error propagation",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "No strong matches. Closest matches:",
+        ))
+        .stdout(predicate::str::contains("Error Handling (closest match)"));
+}
+
+#[test]
+fn search_plain_prints_no_closest_marker_when_the_gate_passes() {
+    use predicates::prelude::*;
+
+    let (_tmp, config_path) = keyword_gate_project(0.0);
+    lore()
+        .args([
+            "search",
+            "--config",
+            config_path.to_str().unwrap(),
+            "error propagation",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("No strong matches").not())
+        .stdout(predicate::str::contains("closest match").not());
+}
+
+/// A configuration file carrying a retired search key.
+fn retired_key_config(line: &str) -> (tempfile::TempDir, PathBuf) {
+    let (tmp, config_path) = keyword_gate_project(0.0);
+    let text = fs::read_to_string(&config_path).unwrap();
+    assert!(text.contains("[search]\n"), "{text}");
+    fs::write(
+        &config_path,
+        text.replacen("[search]\n", &format!("[search]\n{line}\n"), 1),
+    )
+    .unwrap();
+    (tmp, config_path)
+}
+
+#[test]
+fn a_retired_search_key_fails_search_and_status_naming_its_replacement() {
+    use predicates::prelude::*;
+
+    for (line, replacement) in [
+        ("min_relevance = 0.6", "`min_similarity`"),
+        (
+            "min_relevance_universal = 0.7",
+            "`min_similarity_universal`",
+        ),
+    ] {
+        let (_tmp, config_path) = retired_key_config(line);
+        let config_arg = config_path.to_str().unwrap();
+        for args in [
+            vec!["search", "--config", config_arg, "test"],
+            vec!["status", "--config", config_arg],
+        ] {
+            lore()
+                .args(&args)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(replacement))
+                .stderr(predicate::str::contains(config_arg));
+        }
+    }
+}
+
+#[test]
+fn a_missing_configuration_file_keeps_session_start_silent() {
+    let tmp = tempdir().unwrap();
+    let missing = tmp.path().join("absent.toml");
+
+    lore()
+        .args(["hook", "--config", missing.to_str().unwrap()])
+        .write_stdin(r#"{"hook_event_name":"SessionStart","session_id":"s1"}"#)
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn a_retired_search_key_makes_session_start_say_so_and_other_hooks_stay_silent() {
+    let (_tmp, config_path) = retired_key_config("min_relevance = 0.6");
+    let config_arg = config_path.to_str().unwrap();
+
+    let output = lore()
+        .args(["hook", "--config", config_arg])
+        .write_stdin(r#"{"hook_event_name":"SessionStart","session_id":"s1"}"#)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        out["systemMessage"]
+            .as_str()
+            .unwrap()
+            .contains("lore status"),
+        "{out}"
+    );
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    assert!(
+        out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("min_similarity"),
+        "{out}"
+    );
+
+    lore()
+        .args(["hook", "--config", config_arg])
+        .write_stdin(
+            r#"{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"cargo test"}}"#,
+        )
+        .assert()
+        .success()
+        .stdout("");
 }

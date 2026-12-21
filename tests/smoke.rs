@@ -566,28 +566,49 @@ fn status_reports_a_malformed_config_instead_of_a_missing_one() {
 }
 
 #[test]
-fn hook_with_a_malformed_config_stays_silent_on_stdout_and_exits_zero() {
+fn hook_with_a_malformed_config_exits_zero_and_only_session_start_speaks() {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("lore.toml");
     std::fs::write(&config_path, "knowledge_dir = [unclosed\n").unwrap();
-    let input = serde_json::json!({
+    let run = |input: serde_json::Value| {
+        Command::cargo_bin("lore")
+            .unwrap()
+            .arg("--config")
+            .arg(&config_path)
+            .arg("hook")
+            .write_stdin(input.to_string())
+            .assert()
+            .success()
+            .stderr(predicate::str::contains(format!(
+                "lore hook: Cannot parse config at {}",
+                config_path.display()
+            )))
+            .get_output()
+            .stdout
+            .clone()
+    };
+
+    let session_start = run(serde_json::json!({
         "hook_event_name": "SessionStart",
         "session_id": "test-session"
-    });
+    }));
+    let out: serde_json::Value = serde_json::from_slice(&session_start).unwrap();
+    assert!(out["systemMessage"].is_string(), "{out}");
+    assert!(
+        out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot parse config"),
+        "{out}"
+    );
 
-    Command::cargo_bin("lore")
-        .unwrap()
-        .arg("--config")
-        .arg(&config_path)
-        .arg("hook")
-        .write_stdin(input.to_string())
-        .assert()
-        .success()
-        .stdout(predicate::str::is_empty())
-        .stderr(predicate::str::contains(format!(
-            "lore hook: Cannot parse config at {}",
-            config_path.display()
-        )));
+    let pre_tool_use = run(serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "test-session",
+        "tool_name": "Bash",
+        "tool_input": { "command": "cargo test" }
+    }));
+    assert!(pre_tool_use.is_empty());
 }
 
 #[test]

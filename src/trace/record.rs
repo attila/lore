@@ -219,8 +219,6 @@ pub struct CandidateRecord {
 pub struct ConfigSnapshot {
     pub hybrid: bool,
     pub top_k: usize,
-    pub min_relevance: f64,
-    pub min_relevance_universal: f64,
     #[serde(default)]
     pub min_similarity: f64,
     #[serde(default)]
@@ -351,8 +349,6 @@ mod tests {
             config: ConfigSnapshot {
                 hybrid: true,
                 top_k: 5,
-                min_relevance: 0.6,
-                min_relevance_universal: 0.6,
                 min_similarity: 0.0,
                 min_similarity_universal: 0.0,
                 min_keyword: 0.0,
@@ -554,8 +550,6 @@ mod tests {
                 search: ConfigSnapshot {
                     hybrid: true,
                     top_k: 5,
-                    min_relevance: 0.6,
-                    min_relevance_universal: 0.6,
                     min_similarity: 0.0,
                     min_similarity_universal: 0.0,
                     min_keyword: 0.0,

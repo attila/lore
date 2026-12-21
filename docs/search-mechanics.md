@@ -1,8 +1,8 @@
 # Search Mechanics Reference
 
 This document describes the full search pipeline that determines which patterns surface during agent
-sessions. It is a reference for power users who need to understand why a specific pattern does or
-does not appear in search results. It also explains how to diagnose discoverability issues.
+sessions. It explains why a pattern does or does not appear in search results and how to diagnose
+discoverability issues.
 
 For practical guidance on writing patterns that surface reliably, see the
 [Pattern Authoring Guide](pattern-authoring-guide.md).
@@ -259,27 +259,30 @@ on the other two.
 These fields are visible in two places:
 
 - **`lore trace why <session> --json`**: every candidate row in a PreToolUse or PostToolUse trace
-  record carries the three fields alongside the post-fusion `score_combined`. Use this for
-  after-the-fact diagnosis of why one pattern beat another. See
+  record carries the three fields alongside the post-fusion `score_combined`. Use this to diagnose
+  why one pattern beat another. See
   [Per-Hook Trace Logging](configuration.md#per-hook-trace-logging) for the trace setup.
 - **Model Context Protocol (MCP) `search_patterns`** with `include_metadata: true`: each result in
-  the `lore-metadata` fenced JSON block carries the same three fields, enabling agents to reason
-  about per-branch contributions without depending on the trace surface.
+  the `lore-metadata` fenced JSON block carries the same three fields. Agents can then reason about
+  per-branch contributions without the trace.
 
-The post-fusion `score` is normalised to 0 to 1 (the field documented above). The pre-fusion scores
-keep their native shapes (FTS BM25 values, which are typically negative; vector distances, which
-depend on the embedding metric). They are useful for relative comparison within a single result set,
-not for absolute thresholding.
+The post-fusion `score` runs from 0 to 1. Pre-fusion scores keep their native shapes, FTS BM25
+values (typically negative) and vector distances (metric-dependent), so compare them within one
+result set only.
 
 ## Relevance Gate
 
-The hook keeps a candidate only when it clears the relevance gate. Similarity is the cosine between
-the query vector and the chunk's stored vector. Keyword strength is the negated BM25 score from the
-FTS5 branch that found the chunk. Bounds are inclusive.
+The hook keeps a candidate only when it clears the relevance gate, and so do `lore search` and MCP
+`search_patterns`. Similarity is the cosine between the query vector and the chunk's stored vector.
+Keyword strength is the negated BM25 score from the FTS5 branch that found the chunk. Bounds are
+inclusive.
 
 - With a query embedding, a chunk passes at `min_similarity` (`min_similarity_universal` for
   universal chunks), or at `keyword_override`.
 - Without one, a chunk passes at `min_keyword`, universal chunks included.
+
+When no candidate clears the gate, `lore search` and `search_patterns` return the closest
+`min(3, top_k)`, marked as closest matches and never mixed with strong ones. The hook never does.
 
 Keys: [Configuration Reference](configuration.md#search-section).
 

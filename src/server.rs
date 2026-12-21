@@ -801,6 +801,14 @@ fn extract_languages_from_query_string(query: &str) -> Vec<String> {
     out
 }
 
+struct SearchRun {
+    results: anyhow::Result<Vec<crate::database::SearchResult>>,
+    /// The vector the results were searched with; `None` for a text-only search.
+    query_embedding: Option<Vec<f32>>,
+    embed_failed: bool,
+    note: Option<String>,
+}
+
 /// Run the MCP `search_patterns` retrieval branch. Splits the user
 /// query into a canonical-language set (via [`extract_languages_from_query_string`])
 /// and a cleaned terms list, then routes through the U5 structural
@@ -808,21 +816,13 @@ fn extract_languages_from_query_string(query: &str) -> Vec<String> {
 /// unrestricted hybrid path otherwise so plain-text queries keep
 /// today's behaviour.
 ///
-/// Returns the search result alongside whether the search ran without its
-/// vector half (the caller uses it to decide whether to apply the RRF-score
-/// relevance threshold) and the note to prefix to the response when the
+/// Returns a [`SearchRun`]: the ungated candidates (fetched at ten times
+/// `top_k`), the query vector they were searched with, whether the search ran
+/// without its vector half, and the note to prefix to the response when the
 /// reason is one the caller should hear about: the embedder errored, or the
 /// index was built with another model. An index with no vector table falls
 /// back without a note.
-fn run_search(
-    ctx: &ServerContext<'_>,
-    query: &str,
-    top_k: usize,
-) -> (
-    anyhow::Result<Vec<crate::database::SearchResult>>,
-    bool,
-    Option<String>,
-) {
+fn run_search(ctx: &ServerContext<'_>, query: &str, top_k: usize) -> SearchRun {
     let inferred_langs = extract_languages_from_query_string(query);
     let cleaned_terms: Vec<String> = query
         .split_whitespace()
@@ -837,10 +837,10 @@ fn run_search(
         eprintln!("[lore] Warning: {mismatch}{hint}.");
         note = Some(format!("{mismatch}{hint}."));
     };
-    let results = if ctx.config.search.hybrid {
+    let query_embedding = if ctx.config.search.hybrid {
         let vector_width = ctx.db.vector_dimensions();
         let recorded = ctx.db.recorded_embedding_model().ok().flatten();
-        let query_embedding = if matches!(vector_width, Ok(None)) {
+        if matches!(vector_width, Ok(None)) {
             embed_failed = true;
             None
         } else if let Some(mismatch) = VectorMismatch::of_model(recorded.as_ref(), ctx.embedder)
@@ -880,24 +880,29 @@ fn run_search(
                     None
                 }
             }
-        };
-        if inferred_langs.is_empty() {
-            ctx.db
-                .search_hybrid(query, query_embedding.as_deref(), top_k)
-        } else {
-            ctx.db.search_hybrid_gated(
-                &cleaned_terms,
-                &inferred_langs,
-                query_embedding.as_deref(),
-                top_k,
-            )
         }
     } else {
-        ctx.db
-            .search_fts(query, top_k)
-            .map(|r| r.into_iter().take(top_k).collect())
+        None
     };
-    (results, embed_failed, note)
+    // Narrowing the fetch to `top_k` would starve the relevance gate.
+    let limit = top_k.saturating_mul(10);
+    let results = if inferred_langs.is_empty() || !ctx.config.search.hybrid {
+        ctx.db
+            .search_hybrid(query, query_embedding.as_deref(), limit)
+    } else {
+        ctx.db.search_hybrid_gated(
+            &cleaned_terms,
+            &inferred_langs,
+            query_embedding.as_deref(),
+            limit,
+        )
+    };
+    SearchRun {
+        results,
+        query_embedding,
+        embed_failed,
+        note,
+    }
 }
 
 fn handle_search(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) -> JsonRpcResponse {
@@ -927,23 +932,21 @@ fn handle_search(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) ->
 
     eprintln!("[lore] Search: \"{query}\" (top_k={top_k})");
 
-    let (results, embed_failed, note) = run_search(ctx, query, top_k);
+    let SearchRun {
+        results,
+        query_embedding,
+        embed_failed,
+        note,
+    } = run_search(ctx, query, top_k);
 
     match results {
         Ok(results) => {
-            // Apply relevance threshold only when hybrid search with
-            // successful embedding was used (RRF scores). FTS-only results
-            // use a different scale (negative BM25 rank) and bypass filtering.
-            let apply_threshold =
-                ctx.config.search.hybrid && !embed_failed && ctx.config.search.min_relevance > 0.0;
-            let results: Vec<_> = if apply_threshold {
-                results
-                    .into_iter()
-                    .filter(|r| r.score >= ctx.config.search.min_relevance)
-                    .collect()
-            } else {
-                results
-            };
+            let mut search = ctx.config.search.clone();
+            search.top_k = top_k;
+            let answer =
+                crate::hook::gate_or_closest(ctx.db, &search, query_embedding.as_deref(), results);
+            let closest = answer.closest_match;
+            let results = answer.results;
 
             eprintln!("[lore] Found {} results", results.len());
 
@@ -965,6 +968,9 @@ fn handle_search(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) ->
                         lines.push(format!("  tags: {}", r.tags));
                     }
                     lines.push(format!("  relevance: {:.4}", r.score));
+                    if closest {
+                        lines.push("  match: closest".to_string());
+                    }
                     lines.push(String::new());
                     lines.push(r.body.clone());
                     lines.join("\n")
@@ -974,6 +980,8 @@ fn handle_search(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) ->
 
             let summary = if results.is_empty() {
                 "No matching patterns found in the knowledge directory."
+            } else if closest {
+                "No strong matches. These are the closest matches; weigh them accordingly."
             } else {
                 "Found matching patterns."
             };
@@ -985,7 +993,7 @@ fn handle_search(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) ->
             };
 
             let mode = SearchMode::from_search_state(ctx.config.search.hybrid, embed_failed);
-            let metadata = build_search_metadata(query, top_k, mode, &results);
+            let metadata = build_search_metadata(query, top_k, mode, &results, closest);
             let response_with_fence =
                 maybe_append_lore_metadata_fence(response, &metadata, include_metadata);
             text_response(req, &response_with_fence)
@@ -1731,6 +1739,7 @@ fn build_search_metadata(
     top_k: usize,
     mode: SearchMode,
     results: &[crate::database::SearchResult],
+    closest: bool,
 ) -> Value {
     let result_rows: Vec<Value> = results
         .iter()
@@ -1742,6 +1751,7 @@ fn build_search_metadata(
             row.insert("source_file".to_string(), json!(r.source_file));
             row.insert("score".to_string(), json!(r.score));
             row.insert("is_universal".to_string(), json!(r.is_universal));
+            row.insert("closest_match".to_string(), json!(closest));
             // Pre-fusion component scores (Track 2 Observability). Each
             // appears only when the chunk surfaced from the corresponding
             // hybrid-search branch — omitting `None` keeps the response
@@ -2542,11 +2552,9 @@ mod tests {
     /// rows; this test pins the per-row `source_file` field so that
     /// computation is well-defined.
     ///
-    /// `min_relevance` is set to 0.0 in this harness to bypass the
-    /// production-default 0.6 threshold, which filters `FakeEmbedder`'s
-    /// hash-based scores aggressively. The threshold is exercised in
-    /// production by real embeddings; here we are pinning the metadata
-    /// shape, not the threshold behaviour.
+    /// `min_similarity` is set below any cosine in this harness so the
+    /// results are strong matches whatever `FakeEmbedder`'s hash-based
+    /// vectors score; the test pins the metadata shape, not the gate.
     #[test]
     fn search_patterns_response_metadata_multiple_chunks_same_source() {
         let tmp = tempdir().unwrap();
@@ -2559,7 +2567,7 @@ mod tests {
             tmp.path().join("lore-test.db"),
             "test-model",
         );
-        config.search.min_relevance = 0.0;
+        config.search.min_similarity = -1.0;
 
         for (i, body) in [
             "Run cargo deny check on every release",
@@ -2726,17 +2734,15 @@ mod tests {
         assert!(!text.contains("Ollama unreachable"), "{text}");
     }
 
-    /// Search `db` for the one chunk it holds with `embedder` and a
-    /// relevance floor no hybrid score reaches, so a result proves the
-    /// threshold was bypassed.
+    /// Search `db` for the one chunk it holds with `embedder`. The chunk's
+    /// vector is constant, so a result here is the closest-match fallback.
     fn search_cargo_deny(db: &KnowledgeDB, embedder: &dyn Embedder) -> Value {
         let tmp = tempdir().unwrap();
-        let mut config = Config::default_with(
+        let config = Config::default_with(
             tmp.path().to_path_buf(),
             tmp.path().join("lore-test.db"),
             "nomic-embed-text",
         );
-        config.search.min_relevance = 1.5;
         let chunk = crate::chunking::Chunk {
             id: "c1".into(),
             title: "Cargo Deny".into(),
@@ -3191,9 +3197,11 @@ mod tests {
         assert!(resp["error"].is_null(), "{resp}");
         let metadata = metadata_from_response(&resp);
         assert_eq!(metadata["mode"], "hybrid");
-        assert_eq!(metadata["result_count"], 0);
+        assert_eq!(metadata["result_count"], 1);
+        assert_eq!(metadata["results"][0]["closest_match"], true);
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!text.starts_with("Note:"), "{text}");
+        assert!(text.contains("  match: closest"), "{text}");
     }
 
     /// FTS-only configured search (`config.search.hybrid = false`) flips
@@ -5393,9 +5401,9 @@ mod tests {
     // -- relevance threshold filtering ----------------------------------------
 
     #[test]
-    fn search_filters_low_relevance_results() {
+    fn search_marks_the_closest_matches_when_none_passes_the_gate() {
         let mut h = TestHarness::new();
-        h.config.search.min_relevance = 0.6;
+        h.config.search.min_similarity = 2.0;
 
         // Insert a chunk with embedding so it can participate in hybrid search.
         let chunk = crate::chunking::Chunk {
@@ -5412,8 +5420,7 @@ mod tests {
         let emb = h.embedder.embed(&chunk.body).unwrap();
         h.db.insert_chunk(&chunk, Some(&emb)).unwrap();
 
-        // Search for something completely unrelated — the chunk may appear
-        // in one list but with a low RRF score below the threshold.
+        // No cosine reaches 2.0, so no candidate passes the gate.
         let resp = h.request_value(
             r#"{
                 "jsonrpc":"2.0","id":22,"method":"tools/call",
@@ -5427,15 +5434,20 @@ mod tests {
         assert!(resp["error"].is_null());
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
-            text.contains("No matching patterns"),
-            "low-relevance results should be filtered, got: {text}"
+            text.contains(
+                "No strong matches. These are the closest matches; weigh them accordingly."
+            ),
+            "{text}"
         );
+        assert!(!text.contains("Found matching patterns."), "{text}");
+        assert!(text.contains("Relevant Result"), "{text}");
+        assert!(text.contains("  match: closest"), "{text}");
     }
 
     #[test]
-    fn search_with_zero_threshold_returns_all() {
+    fn search_returns_only_strong_matches_when_some_pass_the_gate() {
         let mut h = TestHarness::new();
-        h.config.search.min_relevance = 0.0;
+        h.config.search.min_similarity = -1.0;
 
         let chunk = crate::chunking::Chunk {
             id: "all1".into(),
@@ -5463,14 +5475,13 @@ mod tests {
 
         assert!(resp["error"].is_null());
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.contains("Always Visible"),
-            "zero threshold should return all results, got: {text}"
-        );
+        assert!(text.contains("Always Visible"), "{text}");
+        assert!(text.contains("Found matching patterns."), "{text}");
+        assert!(!text.contains("match: closest"), "{text}");
     }
 
     #[test]
-    fn search_fts_only_bypasses_threshold() {
+    fn search_fts_only_answers_through_the_keyword_gate() {
         let tmp = tempdir().unwrap();
         let embedder = FakeEmbedder::with_dimensions(4);
         let db = KnowledgeDB::open(Path::new(":memory:")).unwrap();
@@ -5482,7 +5493,7 @@ mod tests {
             "test-model",
         );
         config.search.hybrid = false;
-        config.search.min_relevance = 0.6;
+        config.search.min_keyword = 0.0;
 
         let chunk = crate::chunking::Chunk {
             id: "fts2".into(),
@@ -5518,14 +5529,24 @@ mod tests {
         let val = serde_json::to_value(&resp).unwrap();
         assert!(val["error"].is_null());
         let text = val["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.contains("FTS Bypass"),
-            "FTS-only mode should bypass threshold, got: {text}"
-        );
+        assert!(text.contains("FTS Bypass"), "{text}");
+        assert!(text.contains("Found matching patterns."), "{text}");
+
+        config.search.min_keyword = 1000.0;
+        let ctx = ServerContext {
+            db: &db,
+            embedder: &embedder,
+            config: &config,
+        };
+        let resp = handle_request(&req, &ctx).expect("expected a response");
+        let val = serde_json::to_value(&resp).unwrap();
+        let text = val["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("FTS Bypass"), "{text}");
+        assert!(text.contains("  match: closest"), "{text}");
     }
 
     #[test]
-    fn search_embed_failure_bypasses_threshold() {
+    fn search_embed_failure_answers_through_the_keyword_gate() {
         let tmp = tempdir().unwrap();
         let failing = crate::embeddings::FailingEmbedder::new(4);
         let db = KnowledgeDB::open(Path::new(":memory:")).unwrap();
@@ -5536,7 +5557,7 @@ mod tests {
             tmp.path().join("lore-test.db"),
             "test-model",
         );
-        config.search.min_relevance = 0.6;
+        config.search.min_keyword = 0.0;
 
         let chunk = crate::chunking::Chunk {
             id: "fallback1".into(),
@@ -5577,10 +5598,8 @@ mod tests {
             text.contains("Ollama unreachable"),
             "should show embed failure warning, got: {text}"
         );
-        assert!(
-            text.contains("Fallback Result"),
-            "FTS fallback should bypass threshold, got: {text}"
-        );
+        assert!(text.contains("Fallback Result"), "{text}");
+        assert!(text.contains("Found matching patterns."), "{text}");
     }
 
     // -- input length validation tests ----------------------------------------

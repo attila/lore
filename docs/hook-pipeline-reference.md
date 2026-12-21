@@ -346,7 +346,8 @@ These settings control how aggressively lore injects patterns. Most live in `lor
 
 ### Relevance Gate (`search.min_similarity` and related keys)
 
-The gate also filters `lore search`. It scores each candidate twice. Similarity is the cosine
+The gate also filters `lore search` and MCP `search_patterns`, which return the closest three
+candidates, marked, when none passes. It scores each candidate twice. Similarity is the cosine
 between the query vector and the chunk's stored vector. Keyword strength is the negated BM25 score,
 where higher is stronger.
 
