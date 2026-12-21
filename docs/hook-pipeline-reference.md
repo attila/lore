@@ -349,12 +349,13 @@ The gate also filters `lore search`. It scores each candidate twice. Similarity 
 between the query vector and the chunk's stored vector. Keyword strength is the negated BM25 score,
 where higher is stronger.
 
-A chunk is injected when its similarity reaches `min_similarity` (default `0.55`). Universal chunks
-use `min_similarity_universal`, which inherits `min_similarity`. Set `keyword_override` to also
-inject a chunk whose keyword strength reaches it, however low its similarity.
+A chunk is injected when its similarity reaches `min_similarity` (default `0.61`). Universal chunks
+use `min_similarity_universal`, which inherits `min_similarity`. A chunk whose keyword strength
+reaches `keyword_override` (default `12.0`) is also injected, however low its similarity. Set it
+above any keyword score, such as `1000`, to leave similarity as the only way in.
 
 Without a query embedding, only keyword strength counts. This covers `hybrid = false` and an index
-built with another model. A chunk then needs at least `min_keyword` (default `3.0`), universal
+built with another model. A chunk then needs at least `min_keyword` (default `1.0`), universal
 chunks included.
 
 - **Raise** `min_similarity` to reduce noise; **lower** it to increase recall

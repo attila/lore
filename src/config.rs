@@ -194,8 +194,13 @@ pub struct SearchConfig {
     #[serde(default = "default_min_keyword")]
     pub min_keyword: f64,
     /// Negated BM25 score at or above which a chunk passes the gate whatever
-    /// its similarity. `None` leaves similarity as the only way in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// its similarity. Defaults to 12.0. A value above any keyword score (for
+    /// example 1000) leaves similarity as the only way in, since TOML cannot
+    /// express "unset" once a default exists.
+    #[serde(
+        default = "default_keyword_override",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub keyword_override: Option<f64>,
 }
 
@@ -218,11 +223,17 @@ fn default_min_relevance() -> f64 {
 }
 
 fn default_min_similarity() -> f64 {
-    0.55
+    0.61
 }
 
 fn default_min_keyword() -> f64 {
-    3.0
+    1.0
+}
+
+// serde's `default = "..."` must return the field's own type, `Option<f64>`.
+#[allow(clippy::unnecessary_wraps)]
+fn default_keyword_override() -> Option<f64> {
+    Some(12.0)
 }
 
 /// Per-hook trace logging config (Track 2 Observability).
@@ -298,7 +309,7 @@ impl Config {
                 min_similarity: default_min_similarity(),
                 min_similarity_universal: None,
                 min_keyword: default_min_keyword(),
-                keyword_override: None,
+                keyword_override: default_keyword_override(),
             },
             chunking: ChunkingConfig {
                 strategy: "heading".to_string(),
@@ -867,10 +878,10 @@ mod tests {
         let path = dir.path().join("test-config.toml");
         let mut text = SAVED_DEFAULT.to_string();
         text = text.replace(
-            "min_keyword = 3.0\n",
+            "min_keyword = 1.0\nkeyword_override = 12.0\n",
             "min_keyword = 4.5\nmin_similarity_universal = 0.7\nkeyword_override = 9.0\n",
         );
-        text = text.replace("min_similarity = 0.55", "min_similarity = 0.4");
+        text = text.replace("min_similarity = 0.61", "min_similarity = 0.4");
         std::fs::write(&path, &text).unwrap();
 
         let loaded = Config::load(&path).unwrap();
@@ -882,6 +893,18 @@ mod tests {
         let saved = dir.path().join("saved.toml");
         loaded.save(&saved).unwrap();
         assert_eq!(Config::load(&saved).unwrap(), loaded);
+    }
+
+    #[test]
+    fn a_search_table_without_keyword_override_loads_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lore.toml");
+        let text = SAVED_DEFAULT.replace("keyword_override = 12.0\n", "");
+        assert!(!text.contains("keyword_override"));
+        std::fs::write(&path, &text).unwrap();
+
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.search.keyword_override, Some(12.0));
     }
 
     // -- [ollama] dimensions --------------------------------------------------
@@ -899,8 +922,9 @@ model = \"nomic-embed-text\"
 hybrid = true
 top_k = 5
 min_relevance = 0.6
-min_similarity = 0.55
-min_keyword = 3.0
+min_similarity = 0.61
+min_keyword = 1.0
+keyword_override = 12.0
 
 [chunking]
 strategy = \"heading\"

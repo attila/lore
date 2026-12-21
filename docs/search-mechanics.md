@@ -278,7 +278,7 @@ the query vector and the chunk's stored vector. Keyword strength is the negated 
 FTS5 branch that found the chunk. Bounds are inclusive.
 
 - With a query embedding, a chunk passes at `min_similarity` (`min_similarity_universal` for
-  universal chunks), or at `keyword_override` when set.
+  universal chunks), or at `keyword_override`.
 - Without one, a chunk passes at `min_keyword`, universal chunks included.
 
 Keys: [Configuration Reference](configuration.md#search-section).

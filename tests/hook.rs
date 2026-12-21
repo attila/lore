@@ -3387,7 +3387,7 @@ fn the_default_min_keyword_drops_a_weak_hit_when_the_query_has_no_embedding() {
     )
     .search
     .min_keyword;
-    assert!((config.search.min_keyword - 3.0).abs() < f64::EPSILON);
+    assert!((config.search.min_keyword - 1.0).abs() < f64::EPSILON);
 
     let (results, phases) =
         lore::hook::search_with_threshold(&db, &FakeEmbedder::new(), &config, "anyhow").unwrap();
