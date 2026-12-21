@@ -89,26 +89,25 @@ a failure story. Use incident grounding when you have it; omit it when you do no
 
 ### Discoverable Vocabulary
 
-A pattern that the search engine cannot find is a pattern that does not exist. Lore's search engine
-is FTS5, a Full-Text Search (FTS) engine, and it applies porter stemming. That means the words in
-your pattern's title, tags, and body determine whether it surfaces for a given query.
+A pattern that the search engine cannot find is a pattern that does not exist. Lore finds patterns
+with FTS5, a Full-Text Search (FTS) engine that applies porter stemming, and with vector similarity.
+The words in your pattern's title, tags, and body decide whether it surfaces for a given query.
 
 **The vocabulary gap in practice:**
 
 A pattern about GitHub pull requests contained the phrase "when creating PRs with `gh pr create`."
 When an agent ran `gh pr edit --body`, the hook extracted terms like "edit" and "body." Neither term
-appeared in the pattern. The pattern scored zero despite being directly relevant.
+appeared in the pattern. The keyword search missed a directly relevant pattern.
 
 The fix is straightforward: mention the verbs and nouns an agent might use. If a pattern applies to
 creating, editing, and updating pull requests, use all three verbs in the body.
 
-> **Why not semantic search?** You might expect semantic search to bridge this gap: embeddings
-> should understand that "edit" and "create" are related concepts. In practice, semantic search
-> helps with broader conceptual matching. But hook-injected queries are typically short (three to
-> five terms extracted from a tool call), and short queries produce weak embedding signals. FTS5
-> keyword matching carries most of the weight for these precise, tool-driven lookups. Relying on
-> semantic search alone to compensate for missing vocabulary is a gamble; including the terms
-> directly is a certainty.
+> **Why not semantic search?** You might expect embeddings to bridge this gap, because "edit" and
+> "create" are related concepts. In practice, hook-injected queries are short (three to five terms
+> extracted from a tool call), and short queries produce weak embedding signals. A chunk below the
+> similarity threshold is not injected unless its keyword match is strong. Relying on semantic
+> search alone to compensate for missing vocabulary is a gamble; including the terms directly is a
+> certainty.
 
 ## How Lore Finds Your Pattern
 
@@ -128,15 +127,14 @@ When an agent uses a tool, the hook extracts search terms from its input:
 
 These terms are assembled into an FTS5 query. When a language is detected, the query takes the form
 `rust AND (validate OR email)`. When multiple languages are inferred from shared signals (e.g.
-`npm
-test` infers both JavaScript and TypeScript), they OR-join inside parentheses:
+`npm test` infers both JavaScript and TypeScript), they OR-join inside parentheses:
 `(javascript OR typescript) AND (terms)`. When no language is detected, terms are joined with `OR`.
 
 Patterns can also declare their applicable languages explicitly via the `language:` frontmatter
 field, see [Pattern language declaration](#pattern-language-declaration). Declared patterns reach
 retrieval through a structural gate that matches against the inferred-language set without requiring
-the canonical token to appear in the pattern body. Undeclared patterns continue to rely on the
-keyword-matching path described here.
+the canonical token to appear in the pattern body. Undeclared patterns rely on the keyword-matching
+path described here.
 
 ### What the Engine Cannot See
 
@@ -240,27 +238,25 @@ handling" in every paragraph adds no search value.
 - Use three to seven tags per pattern
 - Include abbreviations, tool names, and domain terms that agents might search for
 - Avoid generic tags such as "best-practice" or "convention": they match too broadly
-- Tags are comma-separated in YAML: `tags: [rust, clippy, linting, code-quality]`
+- Tags are comma-separated in YAML: `tags: [rust, clippy, linting, code-quality]`. A YAML list split
+  across several lines also works, and `lore ingest` warns about a `tags:` value it cannot read.
 
 ## When to use the `universal` tag
 
 A pattern tagged `universal` opts into lore's always-on injection tier. Its full body is emitted at
-every `SessionStart` (and re-emitted at every `PostCompact`) under a dedicated
-`## Pinned
-conventions` section. It also bypasses the `PreToolUse` deduplication filter, so it
-re-injects on every relevant tool call, unless it carries an `applies_when` predicate (see below).
-The relevance gate stays intact: the pattern still has to match the agent's tool call to inject.
+every `SessionStart` under a dedicated `## Pinned conventions` section. It also bypasses the
+`PreToolUse` deduplication filter, so it re-injects on every relevant tool call, unless it carries
+an `applies_when` predicate (see below). The relevance gate stays intact: the pattern still has to
+match the agent's tool call to inject.
 
 When a universal pattern carries an `applies_when` predicate (see the next section), the
-SessionStart and PostCompact pinning step is skipped. A predicate-bearing pattern has implicitly
-declared itself conditionally relevant, and pinning it at session start would contradict its own
-scope. Such patterns inject on their first matching `PreToolUse` call in a session, and again after
-compaction; they are deferred until needed rather than pinned upfront.
+SessionStart pinning step is skipped. A predicate-bearing pattern has implicitly declared itself
+conditionally relevant, and pinning it at session start would contradict its own scope. Such
+patterns inject on their first matching `PreToolUse` call in a session, and again after compaction;
+they are deferred until needed rather than pinned upfront.
 
-The header in the SessionStart payload reads `## Pinned conventions` rather than
-`## Universal
-patterns` because that phrasing reads better as agent-facing copy. Both names refer to
-the same mechanism: the `tags:` value is `universal`; the section header is `## Pinned conventions`.
+The `tags:` value is `universal`; the section header in the SessionStart payload is
+`## Pinned conventions`.
 
 **Use `universal` for patterns where:**
 
@@ -343,8 +339,7 @@ Both keys are optional, and `applies_when` itself is optional. A universal patte
 ### SessionStart pinning is deferred when `applies_when` is set
 
 The mere presence of an `applies_when` block, regardless of which keys it carries, opts a universal
-pattern out of the SessionStart pinned-conventions block. It also opts it out of the PostCompact
-re-emit, which shares the same code path.
+pattern out of the SessionStart pinned-conventions block.
 
 The reasoning is symmetrical to the predicate's own declaration: a pattern with a predicate is
 conditionally relevant. Pinning it unconditionally at session start would contradict that scope.
@@ -437,15 +432,12 @@ are both supported and parse identically.
 
 ### Behaviour on a non-universal pattern
 
-You can attach `applies_when` to a non-universal pattern, but it is dormant in this release. The
-ingest layer parses and persists it, but the PreToolUse evaluator only consults it for chunks that
-also carry the `universal` tag. Ingest emits an info-level advisory naming the file so the
-discrepancy is visible.
+You can attach `applies_when` to a non-universal pattern, but it is dormant. The ingest layer parses
+and persists it, but the PreToolUse evaluator only consults it for chunks that also carry the
+`universal` tag. Ingest emits an info-level advisory naming the file so the discrepancy is visible.
 
-A future track extends evaluation to non-universal patterns and introduces additional keys
-(`environments`). The `language:` key documented in
-[Pattern language declaration](#pattern-language-declaration) below is the first such addition; it
-is orthogonal to `applies_when` and gates retrieval rather than evaluation.
+The `language:` key documented in [Pattern language declaration](#pattern-language-declaration)
+below is orthogonal to `applies_when` and gates retrieval rather than evaluation.
 
 ### Worked examples
 
@@ -566,8 +558,8 @@ on the fallback retrieval path.
 
 Lore recognises the 27 languages below. Authors must declare the canonical token in the second
 column; the display column shows how lore refers to the language in prose and CLI output. The
-asymmetry is most visible for Go. The canonical token is `golang` because bare `go` collides with
-the English stop-word list and the FTS5 default tokeniser.
+asymmetry is most visible for Go. The canonical token is `golang` because bare `go` is a two-letter
+common word, and lore drops terms under three characters from queries.
 
 | Display     | Canonical token |
 | ----------- | --------------- |
@@ -599,8 +591,8 @@ the English stop-word list and the FTS5 default tokeniser.
 | Terraform   | `terraform`     |
 | Zig         | `zig`           |
 
-Authors typing `language: go` see a tier-2 warning at ingest naming the token as unknown. The
-pattern still ingests, but the structural gate never matches it.
+Authors typing `language: go` see a warning at ingest naming the token as unknown. The pattern still
+ingests, but the structural gate never matches it.
 
 ### When to declare a single token
 
@@ -638,9 +630,9 @@ tag.
 
 ### Validation behaviour
 
-Unknown tokens trigger a tier-2 warn-and-proceed at ingest time. The pattern still ingests with the
-offending token persisted verbatim, but the structural retrieval gate never matches it. The gate
-compares against the canonical-token list above.
+Unknown tokens trigger a warning at ingest time. The pattern still ingests with the offending token
+persisted verbatim, but the structural retrieval gate never matches it. The gate compares against
+the canonical-token list above.
 
 Lore aggregates per-token across the whole ingest run. A 50-pattern repository that all share the
 same typo surfaces as one warning line, not fifty.
@@ -752,10 +744,6 @@ removed, and files that stop being excluded are re-indexed automatically. The sa
 delete `.loreignore` entirely: every file that had been excluded comes back into the index on the
 next `lore ingest`.
 
-> **Why is `.loreignore` opt-in?** Without a `.loreignore` file, every markdown file in the
-> repository is indexed, exactly as before. The feature is purely additive: you only encounter it
-> when you choose to.
-
 ## Anti-Patterns
 
 ### The Reference Document
@@ -773,8 +761,8 @@ it.
 A pattern that uses narrow terminology, missing the words agents search for.
 
 **Example:** A pattern about "creating PRs" that never mentions "editing" or "updating." When an
-agent edits a PR, the hook extracts "edit" (a term the pattern does not contain), and the pattern
-scores zero.
+agent edits a PR, the hook extracts "edit" (a term the pattern does not contain), and the keyword
+search misses the pattern.
 
 **Fix:** Use the vocabulary coverage technique. List the verbs and nouns an agent would use, then
 verify each appears in the body or tags.
@@ -853,7 +841,7 @@ LORE_DEBUG=1 claude
 
 Writes diagnostic lines to stderr with the prefix `[lore debug]` as the hook runs. Use this when you
 want to watch one hook fire live, or when tracing was not enabled at the time of interest. The same
-information ends up in trace records (and more), so prefer trace records for after-the- fact
+information ends up in trace records (and more), so prefer trace records for after-the-fact
 investigation.
 
 ### What the diagnostics tell you

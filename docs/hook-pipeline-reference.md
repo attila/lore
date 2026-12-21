@@ -3,7 +3,7 @@
 Lore integrates with Claude Code through two mechanisms. **Hooks** inject pattern context at key
 moments during a session, and a **Model Context Protocol (MCP) server** exposes search and pattern
 management as callable tools. The MCP server works with any MCP-compatible client, but the hook
-integration is currently Claude Code-specific.
+integration is specific to Claude Code.
 
 This document explains the hook lifecycle, the plugin structure, and how to tune injection
 behaviour. For the full search pipeline internals, see the
@@ -28,16 +28,8 @@ event payload from stdin and writes structured JSON to stdout.
 > model. SessionStart, PreToolUse, and PostToolUse all use `additionalContext` so their payloads
 > seed or augment the agent's context.
 >
-> **Why does PostCompact emit nothing?** Claude Code's hook output validator rejects
-> `hookSpecificOutput` for the PostCompact event, leaving only the chip-only `systemMessage`
-> envelope. That envelope never reaches the model, and it would render as a long, recurring terminal
-> chip with no use to either user or agent. Rather than emit noise, the handler suppresses output
-> entirely and limits itself to its load-bearing side effect. It truncates the per-session
-> deduplication file so the next PreToolUse re-injects patterns the agent saw before compaction. The
-> always-on pinned tier is therefore unavailable post-compact, but on-demand injection continues to
-> work. The hook is retained as an extension point. When Claude Code accepts `additionalContext` for
-> PostCompact, or when a cleverer re-prime mechanism becomes available, the handler is the right
-> place to plug it in. The roadmap tracks candidate workarounds.
+> **Why does PostCompact emit nothing?** Claude Code rejects hook output for it, and the only
+> alternative would be terminal noise the model never sees. See [PostCompact](#postcompact).
 
 ### SessionStart
 
@@ -47,9 +39,8 @@ deduplication file, then returns an `additionalContext` payload containing:
 - A meta-instruction telling the agent that patterns are injected automatically and should be
   followed as default conventions
 - A `## Pinned conventions` section with the full body of every pattern tagged `universal` (omitted
-  entirely when no universal patterns exist). Bodies are re-read from disk on each session start
-  through a `validate_within_dir` containment check that defends against tampered `source_file` rows
-  escaping the knowledge directory
+  when no universal pattern qualifies). Patterns with an `applies_when` predicate are left out and
+  inject on their first matching tool call instead. Bodies come from the index, not from disk
 - A compact index listing every pattern by title and tags
 
 This gives the agent awareness of the knowledge directory, full content for the always-on tier, and
@@ -73,25 +64,25 @@ hook:
    detail.
 3. Expands each slice independently to include sibling chunks from matched source files
 4. **Predicate filter.** For every universal chunk that carries an `applies_when` predicate, the
-   filter evaluates the predicate against the current call. Suppressed chunks are dropped from the
-   `Vec<SearchResult>` before deduplication runs. They bypass the deduplication file entirely on
-   both the read and the write side. A later call whose tool/command does match the predicate still
-   injects the pattern. Universal chunks without a predicate, and all non-universal chunks, pass
-   through unchanged. See
+   filter evaluates the predicate against the current call. Suppressed chunks are dropped before
+   deduplication runs. They bypass the deduplication file entirely on both the read and the write
+   side. A later call whose tool/command does match the predicate still injects the pattern.
+   Universal chunks without a predicate, and all non-universal chunks, pass through unchanged. See
    [`applies_when`](pattern-authoring-guide.md#toolcommand-predicate-applies_when) in the pattern
    authoring guide for the predicate's authoring surface and semantics.
-5. Routes the surviving slice through deduplication. Universal chunks without a predicate bypass the
-   read-side `seen.contains` check so they re-inject on every relevant tool call. Predicated
-   universal chunks and non-universal chunks are filtered against the current store's entries. Every
-   surfaced chunk is appended to the deduplication file so it remains a faithful injection log.
-6. **Trace write.** The hook writes a trace record when `Config::trace_enabled()` is true (either
-   `[trace] enabled = true` in `lore.toml`, or `LORE_TRACE=1` in the env). It appends one JSON Lines
-   record to `$XDG_STATE_HOME/lore/traces/<session-id>.jsonl`, capturing the call context, query,
-   candidate set with scores, injected ids, and total duration. The candidate set covers every hit
-   the relevance gate scored, including those it dropped, with their cosine similarity and keyword
-   strength. The write is fire-and-forget: failures degrade to `LORE_DEBUG`-gated stderr and the
-   hook returns its normal payload. `SessionStart`, `PostToolUse`, and `PostCompact` use the same
-   slot (after their main decision, before return). Inspect the records with `lore trace why`.
+5. Routes the surviving slice through deduplication. Universal chunks without a predicate skip the
+   deduplication check so they re-inject on every relevant tool call. Predicated universal chunks
+   and non-universal chunks are filtered against the current store's entries. Every surfaced chunk
+   is appended to the deduplication file so it remains a faithful injection log.
+6. **Trace write.** The hook writes a trace record when tracing is enabled (either
+   `[trace] enabled = true` in `lore.toml`, or `LORE_TRACE=1` in the environment). It appends one
+   JSON Lines record to a per-session file under `$XDG_STATE_HOME/lore/traces/`. The record captures
+   the call context, query, candidate set with scores, injected ids, and total duration. The
+   candidate set covers every hit the relevance gate scored, including those it dropped, with their
+   cosine similarity and keyword strength. A failed write is reported on stderr only with
+   `LORE_DEBUG` set, and the hook returns its normal payload. `SessionStart`, `PostToolUse`, and
+   `PostCompact` use the same slot (after their main decision, before return). Inspect the records
+   with `lore trace why`.
 7. Formats the results as imperative directives and returns them in `additionalContext`
 
 The output format groups chunks by source file:
@@ -126,13 +117,8 @@ terminal clean and is honest about the harness limitation.
 The always-on pinned-conventions tier cannot be re-seeded after compaction with the channels
 currently available. On-demand injection via PreToolUse continues to work.
 
-The handler is retained as an extension point. When Claude Code accepts `additionalContext` for
-PostCompact, this is where it plugs in. The same applies when a different re-prime mechanism becomes
-possible.
-
-Candidates include a `lore reprime` agent-callable surface, an opportunistic re-seed on the first
-PreToolUse after a truncated deduplication file is observed, or a similar mechanism. See the
-corresponding roadmap entry.
+The handler stays registered so it can emit output if Claude Code accepts `additionalContext` for
+PostCompact.
 
 ## Engine and Adapter
 
@@ -346,10 +332,10 @@ These settings control how aggressively lore injects patterns. Most live in `lor
 
 ### Relevance Gate (`search.min_similarity` and related keys)
 
-The gate also filters `lore search` and MCP `search_patterns`, which return the closest three
-candidates, marked, when none passes. It scores each candidate twice. Similarity is the cosine
-between the query vector and the chunk's stored vector. Keyword strength is the negated BM25 score,
-where higher is stronger.
+The gate also filters `lore search` and MCP `search_patterns`, which return up to three closest
+candidates, marked as closest matches, when none passes. It scores each candidate twice. Similarity
+is the cosine between the query vector and the chunk's stored vector. Keyword strength is the
+negated BM25 score, where higher is stronger.
 
 A chunk is injected when its similarity reaches `min_similarity` (default `0.61`). Universal chunks
 use `min_similarity_universal`, which inherits `min_similarity`. A chunk whose keyword strength
@@ -386,16 +372,16 @@ loses semantic matching. Patterns are found only through keyword overlap, not me
 
 ### Force Re-Ingest (`lore ingest --force`)
 
-When you change pattern content or lore's indexing configuration (such as the FTS5 tokeniser), run a
+After upgrading to a release that changes the index, or after changing the embedding model, run a
 force re-ingest to rebuild the index from scratch:
 
 ```sh
 lore ingest --force
 ```
 
-This drops and recreates the FTS5 virtual table, ensuring schema changes (such as porter stemming)
-take effect. Without `--force`, delta ingest processes files that have changed since the last
-ingestion and embeds chunks still missing a vector. It does not recreate the table.
+This drops and recreates the FTS5 virtual table and embeds every file again. Without `--force`,
+delta ingest processes files that have changed since the last ingestion and embeds chunks still
+missing a vector. It does not recreate the table.
 
 ## Troubleshooting
 

@@ -48,7 +48,7 @@ shipped a `render_pinned_conventions` implementation that re-read source markdow
 to populate the `## Pinned conventions` section. Before #33, every runtime reader of indexed content
 (the MCP server, both hooks, every CLI subcommand) went through `knowledge.db` alone. Sandbox test
 drives surfaced the consequence immediately: the agent needed two read surfaces instead of one. The
-invariant is now enforced by the `patterns` table (authorial bodies live in the DB) and by the
+invariant is enforced by the `patterns` table (authorial bodies live in the DB) and by the
 static-grep checks in `tests/invariants.rs`.
 
 **How to enforce / extend.**

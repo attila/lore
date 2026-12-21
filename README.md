@@ -82,7 +82,7 @@ sudo mv lore /usr/local/bin/
 > **Why does Gatekeeper block the binary?** Tarballs downloaded via `curl` run without further
 > intervention. If you download via a browser, macOS may attach the `com.apple.quarantine` extended
 > attribute and refuse to launch the binary. Clear it with `xattr -d com.apple.quarantine ./lore`
-> after extraction (or right-click → Open the first time). The binary is not Apple-notarized: that
+> after extraction (or right-click → Open the first time). The binary is not Apple-notarised: that
 > requires a paid Developer ID certificate, which the project does not currently hold.
 
 ### Build from source
@@ -101,6 +101,13 @@ to `PATH` during Rust installation). To build without installing:
 cargo build --release
 # binary at ./target/release/lore
 ```
+
+### Upgrade from 0.6.0
+
+Remove `min_relevance` and `min_relevance_universal` from the `[search]` table in `lore.toml`, then
+run `lore ingest --force` to rebuild the index. Lore refuses to load a configuration that still sets
+either key, naming it. It also refuses to search a 0.6.0 index until `lore ingest --force` rebuilds
+it.
 
 ## Quick Start
 
@@ -141,15 +148,15 @@ claude mcp add --scope user --transport stdio lore -- \
   lore serve --config /path/to/lore.toml
 ```
 
-The manual approach gives only the MCP server. The plugin also includes hooks that inject relevant
-patterns before edits, a `/search` skill for on-demand queries, and a `/coverage-check` skill. The
-`/coverage-check` skill audits a draft pattern's vocabulary coverage by simulating the PreToolUse
-hook's own query extraction against synthetic tool calls.
+The manual approach gives only the MCP server, without the hooks that inject relevant patterns
+before edits or the `/search` and `/coverage-check` skills. `/coverage-check` audits a draft
+pattern's vocabulary coverage by simulating the PreToolUse hook's own query extraction against
+synthetic tool calls.
 
 Patterns whose `tags:` frontmatter list contains `universal` opt into an always-on tier. Lore emits
-these in full at every SessionStart. It re-injects those without an `applies_when` predicate on
-every relevant tool call, for process-level conventions like push discipline that need continuous
-reinforcement. See the "When to use the universal tag" section in the pattern authoring guide.
+those without an `applies_when` predicate in full at every SessionStart and re-injects them on
+relevant tool calls; those with one arrive on their first matching tool call. See the "When to use
+the universal tag" section in the pattern authoring guide.
 
 ## Commands
 
@@ -166,12 +173,10 @@ reinforcement. See the "When to use the universal tag" section in the pattern au
 | `lore trace why`            | Explain lore's injection decisions from its trace files          |
 | `lore trace prune`          | Compress and delete old trace files                              |
 
-> **What if the knowledge directory is empty?** `lore ingest` and `lore serve` print a warning to
-> stderr ("Warning: knowledge directory is empty …") and continue. An empty directory is a legal
-> state, not an error, so the exit status stays `0`. Add a `.md` file or relax `.loreignore` to
-> populate the index. `lore status` reports the same state via its `Scan set:` line, and the MCP
-> `lore_status` tool exposes `empty_knowledge_dir: true` plus `knowledge_dir_status: "empty"` for
-> monitoring callers.
+> **What if the knowledge directory is empty?** `lore ingest` and `lore serve` warn on stderr and
+> continue. The exit status stays `0`. Add a `.md` file or relax `.loreignore` to populate the
+> index. `lore status` reports the same state via its `Scan set:` line, and the MCP `lore_status`
+> tool reports it too.
 
 ## MCP Tools
 

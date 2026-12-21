@@ -37,7 +37,8 @@ are checked in order, and their contributions are merged.
 When the tool provides a `file_path` field (Edit, Write, Read), the hook extracts two kinds of
 information:
 
-**Language anchor.** The file extension maps to a language keyword:
+**Language anchor.** The file extension maps to a language keyword. These are examples; every
+[canonical language](pattern-authoring-guide.md#canonical-tokens) has its own extensions.
 
 | Extension       | Language keyword |
 | --------------- | ---------------- |
@@ -56,13 +57,14 @@ camelCase transitions, then lowercased. `ValidateEmail.rs` produces "validate" a
 When the tool is Bash, the hook reads the `description` field (falling back to `command`). Two
 extractions occur:
 
-**Language inference.** The command text is scanned for tool names that imply a language:
+**Language inference.** The command text is scanned for tool names that imply a language. These are
+examples:
 
-| Command contains            | Inferred language |
-| --------------------------- | ----------------- |
-| `npm`, `npx`, `yarn`, `bun` | `typescript`      |
-| `cargo`                     | `rust`            |
-| `pip`, `python`             | `python`          |
+| Command contains            | Inferred language          |
+| --------------------------- | -------------------------- |
+| `npm`, `npx`, `yarn`, `bun` | `javascript`, `typescript` |
+| `cargo`                     | `rust`                     |
+| `pip`, `python`             | `python`                   |
 
 **Term extraction.** The full text is split on whitespace and non-alphabetic boundaries, then
 lowercased and added to the term pool.
@@ -147,9 +149,8 @@ The two FTS branches are _disjoint by predicate_: a chunk has `language_json IS 
 RRF sees at most one FTS rank and one vector rank per pattern; the three-list count is a
 code-organisation choice, not an arithmetic inflation.
 
-Each FTS branch carries its own internally consistent BM25 weighting against its own `MATCH` terms.
-RRF uses positional rank from `enumerate`, not raw BM25 score, so cross-branch score
-commensurability is not a concern.
+RRF uses positional rank, not raw BM25 score, so scores from different branches need not be
+comparable.
 
 **Declaration is a gate, not a ranking signal.** The structural branch's `MATCH` expression contains
 only the enrichment terms. The inferred language tokens never enter the FTS predicate. A declared
@@ -291,9 +292,9 @@ markdown files from the index entirely. They never reach the FTS5 or vector tabl
 appear in results regardless of how the query is constructed.
 
 Filtering applies during both full ingest and delta ingest. When `.loreignore` changes, delta ingest
-detects the change via a content hash stored in `ingest_metadata` and runs a cumulative
-reconciliation pass. Already-indexed files that now match an exclusion are removed, and files that
-stop matching an exclusion are re-indexed from disk automatically.
+detects the change via a content hash and runs a cumulative reconciliation pass. Already-indexed
+files that now match an exclusion are removed, and files that stop matching an exclusion are
+re-indexed from disk automatically.
 
 For the full syntax and behaviour, see the [Configuration Reference](configuration.md#loreignore).
 
@@ -311,8 +312,8 @@ choice that are valuable in the same context.
 
 Lore avoids repeat injection with a per-session deduplication file named `lore-session-{hash}`, with
 entries keyed by store and chunk. It lives in the system temporary directory (`$TMPDIR` on macOS,
-`/tmp` on Linux). `{hash}` is a 16-character Fowler-Noll-Vo (FNV) hash, the FNV-1a variant, of the
-session ID. Universal patterns without an `applies_when` predicate are exempt.
+`/tmp` on Linux). `{hash}` is a 16-character Fowler-Noll-Vo (FNV) hash, variant 1a, of the session
+ID. Universal patterns without an `applies_when` predicate are exempt.
 
 The deduplication lifecycle:
 
@@ -322,8 +323,8 @@ The deduplication lifecycle:
 | PreToolUse   | Read store IDs, filter results, append new IDs                         |
 | PostCompact  | Truncate the deduplication file (context was compressed, so re-inject) |
 
-The read-filter-write sequence is protected by an exclusive advisory file lock (`fd-lock`) to
-prevent concurrent hook invocations from losing writes.
+The read-filter-write sequence is protected by an exclusive advisory file lock to prevent concurrent
+hook invocations from losing writes.
 
 Deduplication is gated on file existence: if the deduplication file does not exist (no SessionStart
 has run), deduplication is skipped entirely. This prevents stale files from interfering with manual
