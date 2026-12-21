@@ -284,7 +284,7 @@ pub fn same_model(provider: &str, recorded: &str, configured: &str) -> bool {
 /// Zero for vectors of different widths or of zero length. Accumulates in
 /// f64 so rounding over a thousand dimensions cannot push a same-model probe
 /// below [`PROBE_SIMILARITY_FLOOR`].
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() {
         return 0.0;
     }

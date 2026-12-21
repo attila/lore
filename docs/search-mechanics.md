@@ -18,7 +18,7 @@ Tool input → Query extraction → Term cleaning → FTS5 query assembly
                                                           ▼
                                               RRF score merge
                                                           │
-                                              min_relevance filter
+                                              relevance gate
                                                           │
                                               Sibling chunk expansion
                                                           │
@@ -271,17 +271,17 @@ keep their native shapes (FTS BM25 values, which are typically negative; vector 
 depend on the embedding metric). They are useful for relative comparison within a single result set,
 not for absolute thresholding.
 
-## Relevance Threshold
+## Relevance Gate
 
-The `min_relevance` setting (default: 0.6) filters results below a minimum normalised score. This
-threshold is applied only when:
+The hook keeps a candidate only when it clears the relevance gate. Similarity is the cosine between
+the query vector and the chunk's stored vector. Keyword strength is the negated BM25 score from the
+FTS5 branch that found the chunk. Bounds are inclusive.
 
-- Hybrid search is enabled (`search.hybrid = true`)
-- Embedding succeeded (the embedding server returned a vector the index can use)
-- `min_relevance` is greater than zero
+- With a query embedding, a chunk passes at `min_similarity` (`min_similarity_universal` for
+  universal chunks), or at `keyword_override`.
+- Without one, a chunk passes at `min_keyword`, universal chunks included.
 
-When FTS5 is the sole search method (hybrid disabled, or no usable query vector), no threshold is
-applied. FTS5 BM25 scores use a different scale and are not directly comparable.
+Keys: [Configuration Reference](configuration.md#search-section).
 
 ## Ingest-Time Filtering with `.loreignore`
 

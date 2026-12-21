@@ -195,6 +195,14 @@ pub struct ConfigSnapshot {
     pub top_k: usize,
     pub min_relevance: f64,
     pub min_relevance_universal: f64,
+    #[serde(default)]
+    pub min_similarity: f64,
+    #[serde(default)]
+    pub min_similarity_universal: f64,
+    #[serde(default)]
+    pub min_keyword: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword_override: Option<f64>,
     pub embedder_model: String,
 }
 
@@ -304,6 +312,10 @@ mod tests {
                 top_k: 5,
                 min_relevance: 0.6,
                 min_relevance_universal: 0.6,
+                min_similarity: 0.0,
+                min_similarity_universal: 0.0,
+                min_keyword: 0.0,
+                keyword_override: None,
                 embedder_model: "nomic-embed-text".to_string(),
             },
             ollama: Some(OllamaState {
@@ -424,6 +436,10 @@ mod tests {
                     top_k: 5,
                     min_relevance: 0.6,
                     min_relevance_universal: 0.6,
+                    min_similarity: 0.0,
+                    min_similarity_universal: 0.0,
+                    min_keyword: 0.0,
+                    keyword_override: None,
                     embedder_model: "nomic-embed-text".to_string(),
                 },
                 chunking_strategy: "heading".to_string(),

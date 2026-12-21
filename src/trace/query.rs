@@ -272,8 +272,11 @@ pub fn pretty_print<W: Write>(out: &mut W, records: &[TraceRecord]) -> std::io::
                 )?;
                 writeln!(
                     out,
-                    "  search: hybrid={} top_k={} min_relevance={:.4}",
-                    r.config.search.hybrid, r.config.search.top_k, r.config.search.min_relevance
+                    "  search: hybrid={} top_k={} min_similarity={:.4} min_keyword={:.4}",
+                    r.config.search.hybrid,
+                    r.config.search.top_k,
+                    r.config.search.min_similarity,
+                    r.config.search.min_keyword
                 )?;
                 writeln!(out, "  duration: {}ms", r.duration_ms)?;
             }
@@ -487,6 +490,10 @@ mod tests {
                 top_k: 5,
                 min_relevance: 0.6,
                 min_relevance_universal: 0.6,
+                min_similarity: 0.0,
+                min_similarity_universal: 0.0,
+                min_keyword: 0.0,
+                keyword_override: None,
                 embedder_model: "nomic-embed-text".to_string(),
             },
             ollama: None,

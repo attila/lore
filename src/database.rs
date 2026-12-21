@@ -486,6 +486,20 @@ impl KnowledgeDB {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// The stored embedding of one chunk, or `None` when the chunk has no
+    /// vector. Errors when the index has no vector table.
+    pub fn chunk_embedding(&self, id: &str) -> anyhow::Result<Option<Vec<f32>>> {
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT embedding FROM patterns_vec WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(blob.map(|b| blob_to_vec(&b)))
+    }
+
     /// Vector similarity search via sqlite-vec. Returns results ordered by distance.
     pub fn search_vector(
         &self,
@@ -1458,7 +1472,6 @@ fn vec_to_blob(v: &[f32]) -> Vec<u8> {
 }
 
 /// Convert a little-endian byte blob back to `f32` values.
-#[cfg(test)]
 fn blob_to_vec(blob: &[u8]) -> Vec<f32> {
     blob.chunks_exact(4)
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
@@ -1643,6 +1656,22 @@ mod tests {
     /// Helper: open an in-memory `KnowledgeDB`.
     fn open_memory_db() -> KnowledgeDB {
         KnowledgeDB::open(Path::new(":memory:")).expect("failed to open in-memory DB")
+    }
+
+    #[test]
+    fn chunk_embedding_reads_back_a_stored_vector_and_none_for_a_missing_one() {
+        let db = open_memory_db();
+        db.ensure_vector_table(3).unwrap();
+        db.insert_vectors(&[("a".to_string(), vec![0.5, 0.25, 1.0])])
+            .unwrap();
+        assert_eq!(db.chunk_embedding("a").unwrap(), Some(vec![0.5, 0.25, 1.0]));
+        assert_eq!(db.chunk_embedding("b").unwrap(), None);
+    }
+
+    #[test]
+    fn chunk_embedding_errors_when_the_index_has_no_vector_table() {
+        let db = open_memory_db();
+        assert!(db.chunk_embedding("a").is_err());
     }
 
     /// Helper: build a non-universal `Chunk` for test use.

@@ -340,36 +340,31 @@ For the full details of term extraction, cleaning, and query assembly, see the
 
 ## Tuning Injection Behaviour
 
-Five settings control how aggressively lore injects patterns. Four live in `lore.toml` under the
-`[search]` section; the fifth is a CLI flag for rebuilding the index.
+These settings control how aggressively lore injects patterns. Most live in `lore.toml` under the
+`[search]` section; one is a CLI flag for rebuilding the index.
 
-### Relevance Threshold (`search.min_relevance`)
+### Relevance Gate (`search.min_similarity` and related keys)
 
-Default: `0.6`. Controls the minimum normalised score a pattern must reach to be injected.
+The gate also filters `lore search`. It scores each candidate twice. Similarity is the cosine
+between the query vector and the chunk's stored vector. Keyword strength is the negated BM25 score,
+where higher is stronger.
 
-- **Raise** to reduce noise: fewer patterns injected, but only high-confidence matches
-- **Lower** to increase recall: more patterns injected, including weaker matches that might still be
-  relevant
-- Set to `0.0` to disable the threshold entirely (inject all results)
+A chunk is injected when its similarity reaches `min_similarity` (default `0.61`). Universal chunks
+use `min_similarity_universal`, which inherits `min_similarity`. A chunk whose keyword strength
+reaches `keyword_override` (default `12.0`) is also injected, however low its similarity. Set it
+above any keyword score, such as `1000`, to leave similarity as the only way in.
 
-The threshold applies only to hybrid search with successful embedding. When the search falls back to
-FTS5 only, for example on an index built with another model, no threshold is applied.
+Without a query embedding, only keyword strength counts. This covers `hybrid = false` and an index
+built with another model. A chunk then needs at least `min_keyword` (default `1.0`), universal
+chunks included.
 
-### Universal Floor (`search.min_relevance_universal`)
+- **Raise** `min_similarity` to reduce noise; **lower** it to increase recall
+- **Raise** `min_keyword` when text-only search injects on one generic word
+- **Raise** `min_similarity_universal` to quiet universal patterns without touching ranked ones. It
+  complements the [`applies_when`](pattern-authoring-guide.md#toolcommand-predicate-applies_when)
+  predicate, which gates universals by tool and command
 
-Default: unset (inherits `min_relevance`). A per-tier floor applied only to universal-tagged
-patterns at PreToolUse search time.
-
-Use this when universal patterns over-fire on low-relevance queries but you do not want to raise
-`min_relevance` across the board. Raising it globally would also cull legitimate non-universal
-matches. Setting `min_relevance_universal = 0.75` while leaving `min_relevance = 0.6` raises the bar
-for the universal tier only.
-
-This knob is the numerical complement to the
-[`applies_when`](pattern-authoring-guide.md#toolcommand-predicate-applies_when) predicate. Reach for
-the predicate when over-firing is on a structural axis (the pattern fires on Bash calls it has no
-business addressing). Reach for `min_relevance_universal` when over-firing is on a relevance axis
-(the pattern fires on calls in its tool class but with weak topical overlap).
+`LORE_DEBUG=1` prints one `gate:` line per candidate.
 
 ### Result Count (`search.top_k`)
 
@@ -430,8 +425,8 @@ ingestion and embeds chunks still missing a vector. It does not recreate the tab
 
    This is the primary diagnostic for the question of why a pattern did not surface. It answers that
    question across an entire session, not only the call you happen to be watching live. The trace
-   tells you whether the pattern was filtered by deduplication, dropped below the relevance
-   threshold, suppressed by `applies_when`, or never matched the query at all.
+   shows whether deduplication filtered the pattern, the relevance gate dropped it, or
+   `applies_when` suppressed it. It also shows when nothing matched the query.
 
 3. **Single-invocation real-time debug:**
 

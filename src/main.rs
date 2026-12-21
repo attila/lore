@@ -995,10 +995,11 @@ fn cmd_search(
     }
 
     lore_debug!(
-        "search: query={query:?} top_k={} hybrid={} min_relevance={:.4}",
+        "search: query={query:?} top_k={} hybrid={} min_similarity={:.4} min_keyword={:.4}",
         config.search.top_k,
         config.search.hybrid,
-        config.search.min_relevance,
+        config.search.min_similarity,
+        config.search.min_keyword,
     );
 
     let embedder = EmbeddingBackend::from_config(&config);

@@ -29,6 +29,14 @@ fn git_init(dir: &Path) {
     }
 }
 
+/// Make the relevance gate pass every candidate. The fake embedding servers
+/// return unrelated pseudo-random vectors, so no cosine bar can hold, and
+/// these tests are about the server, not relevance.
+fn pin_gate(config: &mut Config) {
+    config.search.min_similarity = -1.0;
+    config.search.min_keyword = 0.0;
+}
+
 /// Open an on-disk `KnowledgeDB` in the given directory.
 fn open_db(dir: &Path, dims: usize) -> KnowledgeDB {
     let db_path = dir.join("knowledge.db");
@@ -782,7 +790,8 @@ fn search_error_propagation(db: &KnowledgeDB, dir: &Path) -> (Vec<String>, lore:
         dir.join("knowledge.db"),
         "nomic-embed-text",
     );
-    config.search.min_relevance = 1.5;
+    config.search.min_similarity = 1.5;
+    config.search.min_keyword = 0.0;
     let (results, phases) = lore::hook::search_with_threshold(
         db,
         &FakeEmbedder::new(),
@@ -1159,6 +1168,7 @@ fn plain_ingest_adds_vectors_to_a_text_only_index_once_the_model_answers() {
         tmp.path().join("knowledge.db"),
         "nomic-embed-text",
     );
+    pin_gate(&mut config);
     config.ollama.as_mut().unwrap().host = "http://127.0.0.1:1".to_string();
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
@@ -1236,6 +1246,7 @@ fn search_json_writes_nothing_to_stderr_when_the_model_cannot_embed() {
         "nomic-embed-text",
     );
     config.ollama.as_mut().unwrap().host = "http://127.0.0.1:1".to_string();
+    config.search.min_keyword = 0.0;
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
     let config_arg = config_path.to_str().unwrap();
@@ -1477,6 +1488,7 @@ fn ingest_force_rebuilds_an_index_of_another_model_with_the_configured_one() {
         tmp.path().join("knowledge.db"),
         "nomic-embed-text",
     );
+    pin_gate(&mut config);
     config.ollama.as_mut().unwrap().host = url;
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
@@ -1554,6 +1566,7 @@ fn ingest_force_clears_a_probe_mismatch_and_searches_return_to_hybrid() {
         tmp.path().join("knowledge.db"),
         "nomic-embed-text",
     );
+    pin_gate(&mut config);
     config.ollama.as_mut().unwrap().host = "http://127.0.0.1:1".to_string();
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
@@ -1650,6 +1663,7 @@ fn plain_ingest_clears_a_probe_mismatch_once_the_model_answers_as_recorded() {
         tmp.path().join("knowledge.db"),
         "nomic-embed-text",
     );
+    pin_gate(&mut config);
     config.ollama.as_mut().unwrap().host = url;
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
@@ -1850,6 +1864,7 @@ fn ollama_project(host: &str) -> (tempfile::TempDir, Config, PathBuf) {
         tmp.path().join("knowledge.db"),
         "nomic-embed-text",
     );
+    pin_gate(&mut config);
     config.ollama.as_mut().unwrap().host = host.to_string();
     let config_path = tmp.path().join("lore.toml");
     config.save(&config_path).unwrap();
@@ -2067,6 +2082,8 @@ model = "nomic-embed-text"
 hybrid = true
 top_k = 5
 min_relevance = 0.5
+min_similarity = -1.0
+min_keyword = 0.0
 
 [chunking]
 strategy = "heading"
