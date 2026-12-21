@@ -336,6 +336,19 @@ impl KnowledgeDB {
         Ok(chunks)
     }
 
+    /// The stored file title of `source_file`, or `None` when it has no
+    /// pattern row.
+    pub fn file_title(&self, source_file: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT title FROM patterns WHERE source_file = ?1",
+                [source_file],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Store vectors for chunks that have none, keyed by chunk id, in one
     /// transaction. Each vector must match [`Self::vector_dimensions`].
     pub fn insert_vectors(&self, vectors: &[(String, Vec<f32>)]) -> anyhow::Result<()> {
@@ -1139,7 +1152,9 @@ pub fn sanitize_fts_query(query: &str) -> String {
 /// - v5: the `patterns_fts` title column holds the file title for every
 ///   chunk of a file. Every older populated store requires
 ///   `lore ingest --force`.
-const SCHEMA_VERSION: u32 = 5;
+/// - v6: chunk vectors embed the file title in place of the chunk heading.
+///   Every older populated store requires `lore ingest --force`.
+const SCHEMA_VERSION: u32 = 6;
 
 /// Authoritative DDL for the `chunks` table. Used by both `KnowledgeDB::init`
 /// (fresh-DB path, `CREATE TABLE IF NOT EXISTS`) and `KnowledgeDB::clear_all`
@@ -3868,6 +3883,24 @@ mod tests {
             msg.contains("lore ingest --force"),
             "advisory must name `lore ingest --force` as the remedy: {msg}"
         );
+    }
+
+    #[test]
+    fn file_title_reads_the_stored_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = KnowledgeDB::open(&tmp.path().join("t.db")).unwrap();
+        db.init().unwrap();
+        let chunk = make_chunk("a.md", "Trigger", "## Trigger\n\nAlpha body text.", "a.md");
+        let content = "# Alpha Guide\n\n## Trigger\n\nAlpha body text.\n";
+        let row = crate::chunking::pattern_row_from(content, "a.md", std::slice::from_ref(&chunk));
+        let tx = db.begin_immediate_tx().unwrap();
+        upsert_pattern_in_tx(&tx, &row).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            db.file_title("a.md").unwrap().as_deref(),
+            Some("Alpha Guide")
+        );
+        assert_eq!(db.file_title("missing.md").unwrap(), None);
     }
 
     #[test]

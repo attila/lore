@@ -212,8 +212,8 @@ Hybrid mode embeds the query. Before a tool runs, hooks embed inferred languages
 as plain words; after, only error terms. `lore search` and the Model Context Protocol server embed
 it verbatim. Euclidean distance compares the vector with patterns; unit length gives cosine ranking.
 
-The embedding text for each chunk is constructed as: `{title}\n{tags}\n{body}`. This means tags and
-titles contribute to semantic similarity, not only lexical matching.
+A chunk embeds as `{file title}\n{tags}\n{body}` without its own heading line, so a heading shared
+across files, such as `Trigger`, adds no similarity.
 
 The default embedding model is `nomic-embed-text` (768 dimensions). For another Ollama model, set
 `[ollama] model` in `lore.toml`. For an OpenAI-compatible embedding server, see

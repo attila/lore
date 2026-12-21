@@ -17,7 +17,8 @@ use walkdir::WalkDir;
 
 use crate::chunking::{
     Chunk, ChunkingAdvisories, MalformedLanguageEntry, MalformedPredicateEntry,
-    chunk_as_document_with_advisories, chunk_by_heading_with_advisories, extract_title,
+    body_without_heading, chunk_as_document_with_advisories, chunk_by_heading_with_advisories,
+    extract_title, file_title,
 };
 use crate::database::KnowledgeDB;
 use crate::embeddings::{Embedder, EmbeddingIdentity, VectorMismatch};
@@ -32,10 +33,16 @@ use crate::openai_compatible::ServerError;
 
 /// Build the composite text used for embedding a chunk.
 ///
-/// Includes title and tags alongside the body so that vector search
-/// carries domain signal, not just body content.
-fn embed_text(chunk: &Chunk) -> String {
-    format!("{}\n{}\n{}", chunk.title, chunk.tags, chunk.body)
+/// Includes the file title and tags alongside the body so that vector search
+/// carries domain signal, not just body content. The chunk's own heading is
+/// left out: a heading shared by many files, such as `Trigger`, would
+/// otherwise pull the chunks of unrelated files together.
+fn embed_text(chunk: &Chunk, file_title: &str) -> String {
+    format!(
+        "{file_title}\n{}\n{}",
+        chunk.tags,
+        body_without_heading(&chunk.body)
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -624,17 +631,22 @@ fn add_missing_vectors(
         "Embedding {} chunk(s) that have no vector",
         chunks.len()
     ));
-    let vectors: Vec<(String, Vec<f32>)> = chunks
-        .iter()
-        .filter_map(|chunk| {
-            embedder
-                .embed(&embed_text(chunk))
-                .map_err(|e| note_server_failure(server_failures, &e))
-                .ok()
-                .filter(|emb| emb.len() == dimensions)
-                .map(|emb| (chunk.id.clone(), emb))
-        })
-        .collect();
+    let mut vectors: Vec<(String, Vec<f32>)> = Vec::new();
+    for chunk in &chunks {
+        let title = match db.file_title(&chunk.source_file) {
+            Ok(Some(title)) => title,
+            Ok(None) => file_title("", &chunk.source_file),
+            Err(e) => return vec![format!("Failed to read the file title: {e}")],
+        };
+        if let Some(emb) = embedder
+            .embed(&embed_text(chunk, &title))
+            .map_err(|e| note_server_failure(server_failures, &e))
+            .ok()
+            .filter(|emb| emb.len() == dimensions)
+        {
+            vectors.push((chunk.id.clone(), emb));
+        }
+    }
     if let Err(e) = db.insert_vectors(&vectors) {
         return vec![format!("Failed to store missing vectors: {e}")];
     }
@@ -2232,12 +2244,13 @@ fn index_single_file(
         .filter(|_| vectors_withheld.is_none());
     let mut embedding_failures = 0_usize;
     let mut server_failures = Vec::new();
+    let title = file_title(&content, &rel_path);
     let chunks_with_embeddings: Vec<(Chunk, Option<Vec<f32>>)> = chunks
         .iter()
         .map(|chunk| {
             let embedding = vector_dimensions.and_then(|dims| {
                 let embedding = embedder
-                    .embed(&embed_text(chunk))
+                    .embed(&embed_text(chunk, &title))
                     .map_err(|e| note_server_failure(&mut server_failures, &e))
                     .ok()
                     .filter(|emb| emb.len() == dims);
@@ -2493,11 +2506,11 @@ mod tests {
     // -- embed_text -------------------------------------------------------
 
     #[test]
-    fn embed_text_includes_title_tags_body() {
+    fn embed_text_uses_file_title_and_drops_the_chunk_heading() {
         let chunk = crate::chunking::Chunk {
             id: "c1".into(),
-            title: "Error Handling".into(),
-            body: "Use anyhow for errors".into(),
+            title: "Trigger".into(),
+            body: "## Trigger\nUse anyhow for errors".into(),
             tags: "rust, anyhow".into(),
             source_file: "errors.md".into(),
             heading_path: String::new(),
@@ -2506,26 +2519,43 @@ mod tests {
             language_json: None,
         };
         assert_eq!(
-            embed_text(&chunk),
+            embed_text(&chunk, "Error Handling"),
             "Error Handling\nrust, anyhow\nUse anyhow for errors"
         );
     }
 
     #[test]
-    fn embed_text_with_empty_tags() {
+    fn embed_text_keeps_a_pre_heading_body_whole() {
         let chunk = crate::chunking::Chunk {
             id: "c1".into(),
-            title: "Title".into(),
-            body: "Body".into(),
+            title: "errors".into(),
+            body: "Use anyhow for errors\nand `?` to propagate.".into(),
             tags: String::new(),
-            source_file: "test.md".into(),
+            source_file: "errors.md".into(),
             heading_path: String::new(),
             is_universal: false,
             applies_when_json: None,
             language_json: None,
         };
-        assert_eq!(embed_text(&chunk), "Title\n\nBody");
+        assert_eq!(
+            embed_text(&chunk, "errors"),
+            "errors\n\nUse anyhow for errors\nand `?` to propagate."
+        );
     }
+
+    #[test]
+    fn embed_text_for_a_file_without_a_title_uses_the_file_name() {
+        let content = "## Trigger\n\nFires when a row changes.\n";
+        let (chunks, _) =
+            crate::chunking::chunk_by_heading_with_advisories(content, "sql/db-notes.md");
+        let title = file_title(content, "sql/db-notes.md");
+        assert_eq!(title, "db-notes");
+        assert_eq!(
+            embed_text(&chunks[0], &title),
+            "db-notes\n\nFires when a row changes."
+        );
+    }
+
     use crate::embeddings::FakeEmbedder;
 
     /// Open an in-memory `KnowledgeDB` with 768-dimension embeddings.
@@ -2863,6 +2893,59 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert!(lines.into_inner().is_empty());
         assert_eq!(db.chunks_without_vectors().unwrap().len(), 1);
+    }
+
+    struct RecordingEmbedder {
+        inner: FakeEmbedder,
+        inputs: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Embedder for RecordingEmbedder {
+        fn embed(&self, input: &str) -> anyhow::Result<Vec<f32>> {
+            self.inputs.borrow_mut().push(input.to_string());
+            self.inner.embed(input)
+        }
+
+        fn provider(&self) -> &str {
+            self.inner.provider()
+        }
+
+        fn model(&self) -> &str {
+            self.inner.model()
+        }
+    }
+
+    #[test]
+    fn missing_vectors_are_embedded_under_the_file_title() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(
+            dir.join("alpha.md"),
+            "# Alpha Guide\n\n## Trigger\n\nFires when a row changes.\n",
+        )
+        .unwrap();
+        let db = memory_db();
+        full_ingest(&db, &FakeEmbedder::new(), dir, "heading", &|_| {});
+        let failing = crate::embeddings::FailingEmbedder::new(768);
+        full_ingest(&db, &failing, dir, "heading", &|_| {});
+        assert_eq!(db.vector_dimensions().unwrap(), None);
+
+        let embedder = RecordingEmbedder {
+            inner: FakeEmbedder::new(),
+            inputs: std::cell::RefCell::new(Vec::new()),
+        };
+        let probe = EmbeddingIdentity::measure(&embedder);
+        embedder.inputs.borrow_mut().clear();
+        let errors = add_missing_vectors(&db, &embedder, &probe, &mut Vec::new(), &|_| {});
+
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(db.chunks_without_vectors().unwrap().is_empty());
+        let inputs = embedder.inputs.into_inner();
+        assert!(!inputs.is_empty());
+        for input in &inputs {
+            assert!(input.starts_with("Alpha Guide\n"), "{input:?}");
+            assert!(!input.contains("Trigger"), "{input:?}");
+        }
     }
 
     // -- effective-empty warning -------------------------------------------

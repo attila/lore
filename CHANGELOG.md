@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rank only a file's own title as a title match, so a section heading shared by many files no longer
   pulls them in; existing indexes, including v2 and v3, must be rebuilt once with
   `lore ingest --force`. (#89)
+- Embed each chunk under its file's title instead of its own heading, so a generic heading such as
+  `Trigger` no longer makes unrelated files look alike; existing indexes must be rebuilt once with
+  `lore ingest --force`. (#91)
 
 ### Fixed
 
