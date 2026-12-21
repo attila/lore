@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Search no longer fails on typed questions that contain punctuation or unbalanced parentheses.
+  (#94)
 - Universal patterns with an `applies_when` predicate inject once per session and again after
   compaction, and two stores used in one session no longer suppress each other's patterns. (#87)
 - Match `bash_command_starts_with` against every command in a chain joined by `&&`, `||`, `;`, `|`
