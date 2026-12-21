@@ -155,7 +155,7 @@ synthetic tool calls.
 
 Patterns whose `tags:` frontmatter list contains `universal` opt into an always-on tier. Lore emits
 those without an `applies_when` predicate in full at every SessionStart and re-injects them on
-relevant tool calls; those with one arrive on their first matching tool call. See the "When to use
+relevant tool calls. Those with one arrive on their first matching tool call. See the "When to use
 the universal tag" section in the pattern authoring guide.
 
 ## Commands
