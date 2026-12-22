@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
+### Changed
+
+- A literal `%` in the username or password of a proxy URL must now be written as `%25`. (#98)
+
 ### Fixed
 
 - Before a tool runs, the hook leaves out patterns that declare `language:` when it cannot tell the
