@@ -190,11 +190,12 @@ demand" framing this project was built on. Cut a release when there is something
 
 ## Post-release verification
 
-After the workflow completes, verify the release end-to-end on at least one platform:
+After the workflow completes, set `VERSION` to the new release and verify it end-to-end on at least
+one platform:
 
 ```sh
 cd "$(mktemp -d)"
-VERSION=X.Y.Z   # the release just published
+VERSION=X.Y.Z
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) TARGET=x86_64-unknown-linux-gnu ;;
     Linux-aarch64) TARGET=aarch64-unknown-linux-musl ;;
@@ -206,7 +207,7 @@ curl -fLO "https://github.com/attila/lore/releases/download/v${VERSION}/SHA256SU
 shasum -a 256 -c SHA256SUMS --ignore-missing
 tar xzf "lore-${VERSION}-${TARGET}.tar.gz"
 ./lore --version
-./lore status   # against an existing knowledge directory
+./lore status
 ```
 
 Expected: SHA256 verification passes, binary executes, version string matches the tag.
@@ -293,8 +294,8 @@ same version. Open a fix PR against `main`, merge it, bump the patch (`vX.Y.Z+1`
 Cleanup commands:
 
 ```sh
-git push origin :refs/tags/v0.1.0-alpha.1   # delete remote tag
-git tag -d v0.1.0-alpha.1                    # delete local tag
+git push origin :refs/tags/v0.1.0-alpha.1
+git tag -d v0.1.0-alpha.1
 ```
 
 ### 3. One build target fails
@@ -396,8 +397,8 @@ Read these reasons before you change the workflow.
   or release credential.
 - **The release body comes from the hand-curated changelog, not from `git-cliff`.** Breaking notices
   and `--force` advisories must reach the release page word for word.
-- **A retag fails.** The workflow refuses to overwrite a public release, so delete it and bump the
-  version. That pause stops a hasty retag shipping broken binaries.
+- **A retag fails.** The workflow refuses to overwrite a public release, so a fix ships as a new
+  version. That stops a hasty retag shipping broken binaries.
 - **Publishing waits for the owner's approval.** The `publish` job runs in the `release`
   environment, so push access alone cannot ship a release.
 
