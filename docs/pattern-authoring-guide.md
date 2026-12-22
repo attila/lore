@@ -484,8 +484,8 @@ predicate (`applies_when`) is the categorical complement to that numerical floor
 The optional `language:` frontmatter field declares which programming language(s) a pattern is
 about. Declaring it lets lore's retrieval surface the pattern on a relevant tool call even when the
 pattern body never mentions the canonical token in prose. Without a declaration, the pattern's
-discoverability depends on body keywords. It surfaces only when its body happens to contain the
-inferred-language word that lore extracts from the tool call.
+discoverability depends on body keywords. When lore infers a language, keyword search finds it only
+if it contains that language's canonical token.
 
 ### Purpose
 
@@ -494,6 +494,9 @@ infers `{rust}`, an `npm test` Bash command infers `{javascript, typescript}`, a
 `pyproject.toml` edit infers `{python}`. The retrieval pipeline then admits patterns that either
 declare a language matching the inferred set (structural gate). It also admits patterns that have no
 declaration and whose body coincidentally matches the canonical token (the fallback path).
+
+A declared pattern is not injected before a call whose language lore cannot tell, for example
+`git push`. Leave `language:` out for a pattern that should reach such calls.
 
 Declaring `language:` is the durable way to enter the structural gate. A pattern about Rust error
 handling can use prose like "Use anyhow for errors" without the word "rust" anywhere in the body. It
@@ -622,7 +625,9 @@ The three mechanisms are orthogonal:
 - `universal` marks a pattern as always-on at `SessionStart`; the body is pinned into context
   regardless of retrieval.
 - `applies_when` gates whether a universal pattern fires on a given `PreToolUse` call.
-- `language:` gates retrieval ranking, independent of universality and the tool predicate.
+- `language:` decides which `PreToolUse` calls can retrieve a pattern, universal or not. A universal
+  pattern with both `applies_when` and `language:` needs a call that matches the predicate and from
+  which lore infers one of its languages.
 
 A cross-language always-inject pattern uses `universal` (and optionally `applies_when`) with no
 `language:` declaration; a language-specific reference pattern uses `language:` with no `universal`

@@ -140,9 +140,9 @@ column:
    `ORDER BY v.distance` fetches `N`-times-`top_k` nearest neighbours (initial multiplier `N = 3`).
    It then filters in code by the same `language_json IS NULL OR EXISTS json_each ...` predicate the
    FTS branches use. Take the top `top_k` after filtering. This preserves the structural gate's
-   guarantee that wrong-language-labelled patterns cannot sneak in via semantic similarity. When the
-   inferred set is empty, the filter degenerates to no filter: terms-only retrieval per the "no
-   declaration, match on body keywords" fallback rule.
+   guarantee that wrong-language-labelled patterns cannot sneak in via semantic similarity. In the
+   hook's search before a tool runs, when the inferred set is empty, only patterns without
+   `language:` pass.
 
 The two FTS branches are _disjoint by predicate_: a chunk has `language_json IS NULL` xor
 `language_json` containing the inferred lang. No pattern double-counts across the two FTS branches.
