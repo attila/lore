@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
 ### Fixed
 
 - Before a tool runs, the hook leaves out patterns that declare `language:` when it cannot tell the
