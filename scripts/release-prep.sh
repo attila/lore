@@ -102,7 +102,7 @@ Next steps:
   2. Commit:          git commit -am 'chore(release): cut v$VERSION'
   3. Push branch and open a PR; wait for CI green and owner merge.
   4. After merge, from main:
-       git tag v$VERSION
+       git tag -s v$VERSION -m v$VERSION
        git push origin v$VERSION
   5. Approve the publish job in the GitHub Actions UI when the
      'release' Environment gate prompts for owner review.

@@ -7,9 +7,9 @@ post-release verification, hotfixes, failure recovery, and yank/rollback.
 
 Releases are triggered by pushing a `v*` tag from `main`. The
 [`release.yml`](../.github/workflows/release.yml) workflow runs the project quality gates
-(`just ci`) and cross-compiles every target in its build matrix via `cargo-zigbuild`. It then
-computes a `SHA256SUMS` file and publishes a GitHub Release with the matching CHANGELOG section as
-the body.
+(`just ci`) and cross-compiles every target in its build matrix via `cargo-zigbuild`. Each archive
+must hold an executable `lore`, which on x86_64 Linux must also report the tagged version. It then
+publishes a GitHub Release with the archives, `SHA256SUMS` and the matching CHANGELOG section.
 
 The publish step is gated by a `release` GitHub Environment that requires owner approval. Push
 permission alone cannot ship a release.
@@ -61,14 +61,10 @@ One-time setup, performed by the repository owner:
      --jq '.branch_policies[] | {name, type}'
    ```
 
-   Without reviewers, the publish job pauses indefinitely (recoverable: configure reviewers, then
-   approve the still-pending deployment retroactively, no re-tag needed). Without the deployment tag
-   rule, the publish job fails fast at the gate (recoverable: add the tag rule, then run
-   `gh run rerun <run-id> --failed`). This is safe in this specific failure mode because no
-   `gh release
-   create` ran, so there is no github.com state to collide with. Removing or emptying
-   the reviewers list collapses the security boundary. Do not change without an explicit security
-   review.
+   Without reviewers, the publish job pauses indefinitely: configure them, then approve the pending
+   deployment. Without the tag rule, it fails at the gate: add the rule, then run
+   `gh run rerun <run-id> --failed`. Removing or emptying the reviewers list collapses the security
+   boundary. Do not change without an explicit security review.
 2. **Homebrew tap App**. The publish job bumps the formula in `attila/homebrew-tap`, which
    `GITHUB_TOKEN` cannot reach. Create a GitHub App with repository permission Contents: Read and
    write and nothing else, install it on `attila/homebrew-tap` only, and generate a private key. On
@@ -170,7 +166,7 @@ demand" framing this project was built on. Cut a release when there is something
    ```sh
    git checkout main
    git pull origin main
-   git tag v0.1.0-alpha.1
+   git tag -s v0.1.0-alpha.1 -m v0.1.0-alpha.1
    git push origin v0.1.0-alpha.1
    ```
 
@@ -197,11 +193,18 @@ demand" framing this project was built on. Cut a release when there is something
 After the workflow completes, verify the release end-to-end on at least one platform:
 
 ```sh
-# Linux glibc example
-curl -LO https://github.com/attila/lore/releases/latest/download/lore-x86_64-unknown-linux-gnu.tar.gz
-curl -LO https://github.com/attila/lore/releases/latest/download/SHA256SUMS
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf lore-x86_64-unknown-linux-gnu.tar.gz
+cd "$(mktemp -d)"
+VERSION=X.Y.Z   # the release just published
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) TARGET=x86_64-unknown-linux-gnu ;;
+    Linux-aarch64) TARGET=aarch64-unknown-linux-musl ;;
+    Darwin-arm64) TARGET=aarch64-apple-darwin ;;
+    Darwin-x86_64) TARGET=x86_64-apple-darwin ;;
+esac
+curl -fLO "https://github.com/attila/lore/releases/download/v${VERSION}/lore-${VERSION}-${TARGET}.tar.gz"
+curl -fLO "https://github.com/attila/lore/releases/download/v${VERSION}/SHA256SUMS"
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar xzf "lore-${VERSION}-${TARGET}.tar.gz"
 ./lore --version
 ./lore status   # against an existing knowledge directory
 ```
@@ -279,13 +282,15 @@ When stabilising an alpha/beta/rc into a stable release (e.g. `v0.1.0` after `v0
 
 ### 1. Tag pushed from a non-main commit
 
-The workflow runs against the SHA the tag points at, not `main`. If the SHA is wrong, the release is
-cut from the wrong tree. Recovery follows the same procedure as §4 below.
+The workflow builds the tagged SHA, not `main`, so a wrong SHA ships the wrong tree. Before
+publishing, cancel the run (`gh run cancel <run-id>`), delete the tag (§2) and tag the right commit:
+that version was never public. Afterwards, withdraw it (§4).
 
 ### 2. `verify` fails on the tagged commit
 
-`just ci` failed against the tagged commit. Do _not_ retag the same version. Open a fix PR against
-`main`, merge it, bump the patch (`vX.Y.Z+1`), and re-cut. Cleanup commands:
+Re-run a network fault, such as a tool download (§5). For a fault in the code, do _not_ retag the
+same version. Open a fix PR against `main`, merge it, bump the patch (`vX.Y.Z+1`), and re-cut.
+Cleanup commands:
 
 ```sh
 git push origin :refs/tags/v0.1.0-alpha.1   # delete remote tag
@@ -294,46 +299,58 @@ git tag -d v0.1.0-alpha.1                    # delete local tag
 
 ### 3. One build target fails
 
-Two recovery options, with the trade-off named:
+Re-run a network fault (§5). A version that differs from the tag fails the x86_64 Linux builds:
+re-cut (§5), do not drop them. For other faults:
 
 - **Ship without the broken target**: edit the workflow `matrix.target` list on a follow-up commit
   to skip the broken target. Document the gap in CHANGELOG (e.g. "macOS arm64 binary not available
   for v0.1.0, see v0.1.1"), then bump to `vX.Y.Z+1` and re-cut. Affected users are steered to the
   next release.
-- **Block the release until fixed**: delete the partial release + tag (commands below), fix the
-  cross-compile in a PR, re-cut against the new patch version.
+- **Block the release until fixed**: delete the tag (§2), fix it in a PR and re-cut at the next
+  patch.
 
 **Decision rule**: block if the Homebrew formula installs the broken target. The tap bump would find
 no checksum for it and leave the formula on the previous release. Otherwise shipping without it is
 acceptable.
 
-### 4. `gh release create` fails because release exists
+### 4. The publish job fails
 
-A release with the tag already exists from a previous run (typically a partial-success retry).
-Delete the release and tag in one step, bump version, re-cut:
+`gh release create` publishes only after uploading, and deletes its draft on failure: re-run or
+re-cut (§5).
+
+A cancelled job can leave an invisible draft. Look first:
 
 ```sh
-gh release delete v0.1.0-alpha.1 --cleanup-tag --yes
-# Then bump to v0.1.0-alpha.2 and re-cut.
+gh release view v0.1.0-alpha.1 --json isDraft
 ```
 
-If `--cleanup-tag` is unavailable on your gh version, fall back to:
+Delete only on `true`; `false` means public (§5):
 
 ```sh
 gh release delete v0.1.0-alpha.1 --yes
-git push origin :refs/tags/v0.1.0-alpha.1
-git tag -d v0.1.0-alpha.1
 ```
 
-**Never re-tag the same version.** The retag-fails-fast policy exists precisely because
-retag-without-thinking is how broken artefacts ship.
+Delete a public release only for a wrong commit; [yank](#yank--rollback) a defect. For a stable one,
+first revert its formula commit in `attila/homebrew-tap`. Then delete it with its tag, bump and
+re-cut.
+
+```sh
+gh release delete v0.1.0-alpha.1 --cleanup-tag --yes
+```
+
+**Never re-tag a version whose release was public.**
 
 ### 5. Workflow re-run vs. retag
 
-Do _not_ re-run a failed `release.yml` workflow: neither via the GitHub UI's "re-run failed jobs"
-button nor via `gh run rerun --failed`. The first run already created (or partially created) state
-at github.com, and the re-run collides with it. Always: delete release + tag, bump version, re-cut.
-Re-running is safe for `ci.yml`; it is _unsafe_ for `release.yml`.
+A re-run uses the same tagged commit. It cannot fix a missing changelog section, a workflow bug or a
+wrong `Cargo.toml` version. For those, delete the tag (§2), merge the fix to `main`, bump the patch
+and re-cut.
+
+Otherwise run `gh run rerun <run-id> --failed`. After 7 days the build artifacts are gone: omit
+`--failed` to rebuild everything, within 30 days of the run.
+
+Once public, never re-run: the create step refuses. If only the formula bump failed, run the script
+by hand as in [The Homebrew formula](#the-homebrew-formula).
 
 ## Yank / rollback
 
@@ -354,9 +371,9 @@ gh release edit v0.1.0 --notes-file /tmp/yanked-notice.md
 #    (Follow the standard cut procedure above.)
 ```
 
-After yanking, `releases/latest/download/...` URLs in README install snippets resolve to the
-previous good release automatically. No README update required for a yank, only for the new fix
-release, which does not change the snippet shape because it uses `releases/latest/`.
+The README pins `VERSION=` and versioned URLs, so edit its version. Homebrew serves the yanked
+version until the replacement bumps the formula, unless you revert the yanked formula commit in
+`attila/homebrew-tap`.
 
 Update `CHANGELOG.md` retroactively only if the defect introduced a security or data safety risk
 (rare). Otherwise the yank notice on the release page is sufficient.
@@ -379,8 +396,8 @@ Read these reasons before you change the workflow.
   or release credential.
 - **The release body comes from the hand-curated changelog, not from `git-cliff`.** Breaking notices
   and `--force` advisories must reach the release page word for word.
-- **A retag fails.** The workflow refuses to overwrite an existing release, so a broken release is
-  deleted and the version bumped. This pause stops a hasty retag from shipping broken binaries.
+- **A retag fails.** The workflow refuses to overwrite a public release, so delete it and bump the
+  version. That pause stops a hasty retag shipping broken binaries.
 - **Publishing waits for the owner's approval.** The `publish` job runs in the `release`
   environment, so push access alone cannot ship a release.
 

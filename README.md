@@ -258,6 +258,8 @@ Always use Result<T, E> for fallible operations...
 - [dprint](https://dprint.dev/install/): formatter
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny): dependency auditor
 - [git-cliff](https://git-cliff.org): changelog generator
+- [actionlint](https://github.com/rhysd/actionlint) and [ShellCheck](https://www.shellcheck.net):
+  linters
 
 ### Commands
 
@@ -266,17 +268,18 @@ just setup    # configure git hooks (run once after clone)
 just ci       # run the full quality gate pipeline
 ```
 
-| Command          | What it does                               |
-| ---------------- | ------------------------------------------ |
-| `just setup`     | Configure git hooks (run once after clone) |
-| `just fmt`       | Check formatting                           |
-| `just fmt-fix`   | Fix formatting                             |
-| `just clippy`    | Run clippy lints                           |
-| `just test`      | Run tests (no Ollama needed)               |
-| `just deny`      | Run dependency audits                      |
-| `just doc`       | Build documentation                        |
-| `just changelog` | Regenerate CHANGELOG.md from git history   |
-| `just ci`        | Run the full pipeline                      |
+| Command           | What it does                 |
+| ----------------- | ---------------------------- |
+| `just setup`      | Configure git hooks          |
+| `just fmt`        | Check formatting             |
+| `just fmt-fix`    | Fix formatting               |
+| `just clippy`     | Run Clippy                   |
+| `just test`       | Run tests (no Ollama needed) |
+| `just deny`       | Audit dependencies           |
+| `just doc`        | Build documentation          |
+| `just changelog`  | Regenerate CHANGELOG.md      |
+| `just actionlint` | Lint workflows               |
+| `just ci`         | Run the full pipeline        |
 
 ## License
 
