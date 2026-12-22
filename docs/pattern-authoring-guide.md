@@ -191,8 +191,7 @@ Work In Progress (WIP) commit is required.
 
 4. If your pattern does not appear in the results, add the missing terms to the body or tags and
    re-run `lore ingest --file patterns/my-new-pattern.md`. Repeat until every query from step 1
-   surfaces the pattern. `lore search` ignores `language:`, so the hook may still omit a pattern
-   found here.
+   surfaces the pattern.
 
 5. Remember that stop words and short terms are invisible. If a key concept such as "CI" is too
    short, include a longer form such as "continuous integration" or "quality gate pipeline."
@@ -858,9 +857,6 @@ injected but the agent did not follow it.
 
 Injection gaps are solved by improving vocabulary coverage. Compliance gaps are solved by
 strengthening imperative voice and incident grounding.
-
-Vocabulary cannot fix a pattern omitted because its `language:` matches none of the trace record's
-inferred languages, or because none was inferred.
 
 ## Pattern Review Checklist
 

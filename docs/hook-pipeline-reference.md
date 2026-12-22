@@ -57,10 +57,9 @@ hook:
 2. Searches the knowledge directory for matching patterns through three independently-ranked
    branches. A Full-Text Search (FTS) fallback covers patterns without a `language:` declaration. An
    FTS structural branch covers patterns whose declared `language:` intersects the inferred set. A
-   vector branch oversample-and-filters by the same membership predicate. When no language is
-   inferred, patterns with a declared `language:` are left out. The three lists fuse via Reciprocal
-   Rank Fusion (RRF) before partitioning the result into universal (uncapped, additive) and ranked
-   (capped at `top_k`) slices. See
+   vector branch oversample-and-filters by the same membership predicate. The three lists fuse via
+   Reciprocal Rank Fusion (RRF) before partitioning the result into universal (uncapped, additive)
+   and ranked (capped at `top_k`) slices. See
    [Structural Language Gate](search-mechanics.md#structural-language-gate) for the algorithmic
    detail.
 3. Expands each slice independently to include sibling chunks from matched source files
