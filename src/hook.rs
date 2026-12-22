@@ -1017,8 +1017,7 @@ pub fn search_with_closest_fallback(
 /// surfaces that have not yet learned about the structural gate.
 ///
 /// When `inferred_langs` is empty the structural FTS branch is
-/// skipped and the vector path's filter becomes a no-op — semantics
-/// match today's unrestricted retrieval per R11. The `query` argument
+/// skipped and the vector path admits only undeclared chunks. The `query` argument
 /// is the pre-assembled FTS5 query string (used for the unrestricted hybrid
 /// path; the embedder gets `inferred_langs` then `cleaned_terms`, joined by
 /// spaces), while `cleaned_terms` is the matching term list the structural

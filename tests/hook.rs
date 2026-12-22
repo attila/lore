@@ -3975,6 +3975,44 @@ fn post_tool_use_trace_is_written_when_every_hit_is_below_the_gate() {
 }
 
 #[test]
+fn pre_tool_use_injects_declared_patterns_only_for_an_inferred_language() {
+    let (tmp, mut config) = scripted_env(&[
+        (
+            "declared.md",
+            "---\nlanguage: rust\n---\n\n# Declared Pattern\n\nPrefer borrowed slices.\n",
+        ),
+        (
+            "undeclared.md",
+            "# Undeclared Pattern\n\nKeep commits small.\n",
+        ),
+    ]);
+    config.search.top_k = 5;
+    let db = KnowledgeDB::open(&config.database).unwrap();
+    let context = |tool_name: &str, tool_input: serde_json::Value| {
+        let input: lore::hook::HookInput = serde_json::from_value(serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+        }))
+        .unwrap();
+        let output = temp_env::with_var("LORE_TRACE_DIR", Some(tmp.path()), || {
+            lore::hook::handle_hook(&input, &db, &ScriptedEmbedder, &config).unwrap()
+        });
+        serde_json::to_string(&output.expect("expected an injection")).unwrap()
+    };
+
+    let unknown = context(
+        "Bash",
+        serde_json::json!({"command": "just ci", "description": "Check everything"}),
+    );
+    assert!(unknown.contains("Undeclared Pattern"), "{unknown}");
+    assert!(!unknown.contains("Declared Pattern"), "{unknown}");
+
+    let rust = context("Edit", serde_json::json!({"file_path": "src/lib.rs"}));
+    assert!(rust.contains("Declared Pattern"), "{rust}");
+}
+
+#[test]
 fn pre_tool_use_without_session_id_writes_no_trace() {
     let (tmp, config) = single_pattern_env();
     let trace_dir = tmp.path().join("traces");

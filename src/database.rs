@@ -683,11 +683,9 @@ impl KnowledgeDB {
     /// shares at least one token with `inferred_langs` (declared and
     /// compatible). Truncates to `limit` after filtering.
     ///
-    /// When `inferred_langs` is empty the filter degenerates to the
-    /// unrestricted top-`limit` (no structural mismatch to detect, per
-    /// R11). Preserves AE4: a wrong-language-labelled pattern with a
-    /// nearby embedding is excluded because the membership check
-    /// fails.
+    /// When `inferred_langs` is empty only undeclared chunks pass.
+    /// Preserves AE4: a wrong-language-labelled pattern with a nearby
+    /// embedding is excluded because the membership check fails.
     pub fn search_vector_gated(
         &self,
         query_embedding: &[f32],
@@ -696,10 +694,6 @@ impl KnowledgeDB {
     ) -> anyhow::Result<Vec<SearchResult>> {
         let oversample = limit.saturating_mul(VECTOR_OVERSAMPLE_FACTOR);
         let candidates = self.search_vector(query_embedding, oversample)?;
-
-        if inferred_langs.is_empty() {
-            return Ok(candidates.into_iter().take(limit).collect());
-        }
 
         let filtered: Vec<SearchResult> = candidates
             .into_iter()
@@ -2811,6 +2805,56 @@ mod tests {
         let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
         assert!(ids.contains(&"undec:Top"));
         assert!(!ids.contains(&"decl:Top"));
+    }
+
+    /// A `language: rust` chunk at the query vector and an undeclared chunk
+    /// further from it.
+    fn declared_nearest_db() -> KnowledgeDB {
+        let db = open_memory_db();
+        db.init().unwrap();
+        db.ensure_vector_table(4).unwrap();
+        db.insert_chunk(
+            &make_chunk_with_language("decl", "Declared", "alpha", "decl.md", &["rust"]),
+            Some(&[1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        db.insert_chunk(
+            &make_chunk("undec", "Undeclared", "beta", "undec.md"),
+            Some(&[0.6, 0.8, 0.0, 0.0]),
+        )
+        .unwrap();
+        db
+    }
+
+    fn ids(results: &[SearchResult]) -> Vec<&str> {
+        results.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    #[test]
+    fn search_vector_gated_excludes_declared_patterns_without_inferred_language() {
+        let db = declared_nearest_db();
+        let results = db
+            .search_vector_gated(&[1.0, 0.0, 0.0, 0.0], &[], 1)
+            .unwrap();
+        assert_eq!(ids(&results), ["undec"]);
+    }
+
+    #[test]
+    fn search_vector_gated_admits_declared_pattern_with_inferred_language() {
+        let db = declared_nearest_db();
+        let results = db
+            .search_vector_gated(&[1.0, 0.0, 0.0, 0.0], &["rust".to_string()], 1)
+            .unwrap();
+        assert_eq!(ids(&results), ["decl"]);
+    }
+
+    #[test]
+    fn search_hybrid_returns_declared_pattern_by_similarity() {
+        let db = declared_nearest_db();
+        let results = db
+            .search_hybrid("unmatched", Some(&[1.0, 0.0, 0.0, 0.0]), 10)
+            .unwrap();
+        assert_eq!(ids(&results), ["decl", "undec"]);
     }
 
     // -- duplicate insert ---------------------------------------------------
