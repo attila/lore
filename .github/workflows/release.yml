@@ -21,6 +21,10 @@ env:
   CARGO_TERM_COLOR: always
   VALE_VERSION: 3.22.0
   VALE_SHA256: 52f5cd0314a1b7384cac6aa102a68193977312f6ba9c9f3ae001b5deec8e3a10
+  SHELLCHECK_VERSION: 0.11.0
+  SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 
 jobs:
   verify:
@@ -49,6 +53,18 @@ jobs:
           echo "${VALE_SHA256}  vale.tar.gz" | sha256sum -c -
           tar -xzf vale.tar.gz -C /usr/local/bin vale
           vale --version
+      - name: Install shellcheck
+        run: |
+          curl -fsSLo shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf shellcheck.tar.xz --strip-components=1 -C /usr/local/bin "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          shellcheck --version
+      - name: Install actionlint
+        run: |
+          curl -fsSLo actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
+          tar -xzf actionlint.tar.gz -C /usr/local/bin actionlint
+          actionlint -version
       - run: just ci
 
   build:
@@ -98,6 +114,12 @@ jobs:
           tar -czf "${archive}" -C "${stage}" .
           mkdir -p dist
           mv "${archive}" "dist/${archive}"
+          # The runner can execute only the x86_64 Linux binaries.
+          if [[ "$target" == x86_64-unknown-linux-* ]]; then
+            scripts/check-release-archive.sh "dist/${archive}" "$version"
+          else
+            scripts/check-release-archive.sh "dist/${archive}"
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -107,7 +129,7 @@ jobs:
           # 7 days, not 1 — the publish job pauses at the `release` Environment
           # gate for owner approval. A 1-day retention races a weekend / OOO
           # window: the owner approves on Monday, downloads find no artifacts,
-          # and recovery requires a full re-tag + rebuild.
+          # and recovery requires a full rebuild.
           retention-days: 7
 
   publish:
@@ -144,7 +166,7 @@ jobs:
 
       - name: Compute SHA256SUMS
         working-directory: dist
-        run: sha256sum *.tar.gz > SHA256SUMS
+        run: sha256sum -- *.tar.gz > SHA256SUMS
 
       - name: Extract release notes from CHANGELOG
         env:
@@ -188,20 +210,11 @@ jobs:
           fi
           echo "PRERELEASE=${prerelease}" >> "$GITHUB_ENV"
           gh release create "$VERSION" \
+            dist/*.tar.gz \
+            dist/SHA256SUMS \
             --title "$VERSION" \
             --notes-file /tmp/release-body.md \
             --prerelease="$prerelease" \
-            --repo "${{ github.repository }}"
-
-      - name: Upload release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          gh release upload "$VERSION" \
-            dist/*.tar.gz \
-            dist/SHA256SUMS \
             --repo "${{ github.repository }}"
 
       # The tap is a separate repository, so `GITHUB_TOKEN` cannot reach it. An

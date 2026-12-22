@@ -70,5 +70,9 @@ test-lint:
 test-integration:
     cargo test --features test-support -- --ignored
 
+# Lint the GitHub Actions workflows
+actionlint:
+    actionlint
+
 # Run the full CI pipeline
-ci: fmt clippy test deny doc vale budget test-lint
+ci: fmt clippy test deny doc vale budget test-lint actionlint
