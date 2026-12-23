@@ -11,8 +11,7 @@ Releases are triggered by pushing a `v*` tag from `main`. The
 must hold an executable `lore`, which on x86_64 Linux must also report the tagged version. It then
 publishes a GitHub Release with the archives, `SHA256SUMS` and the matching CHANGELOG section.
 
-The publish step is gated by a `release` GitHub Environment that requires owner approval. Push
-permission alone cannot ship a release.
+The publish step is gated by a `release` GitHub Environment that requires owner approval.
 
 ## Prerequisites
 
@@ -232,7 +231,7 @@ gh release download vX.Y.Z --repo attila/lore --pattern SHA256SUMS --output -
 
 In the tap's `Formula/lore.rb`, put the new version in every URL, in the tag and the archive name,
 and the matching checksum below each. Push that as a signed commit; the tap rejects an unsigned one.
-Fix the cause on `main` before the next release.
+Fix the cause before the next release.
 
 Verify on a clean machine:
 
@@ -282,10 +281,10 @@ When stabilising an alpha/beta/rc into a stable release (e.g. `v0.1.0` after `v0
 
 The workflow builds the tagged SHA, so a wrong SHA ships the wrong tree. Cancel the run with
 `gh run cancel <run-id>`, which may come too late or leave a draft. Never re-run it: that publishes
-the wrong commit. Once it stops, look for a release, and replace a public one (§4).
+the wrong commit. Once it stops, look for a release (§4), and replace a public one.
 
 Otherwise delete any draft, then the tag (§2). If the right commit is on `main`, tag it with the
-same version. If `main` needs a change, make it and re-cut (§5).
+same version. If `main` needs a change, make it and re-cut at the next patch (§5).
 
 ### 2. `verify` fails on the tagged commit
 
@@ -352,9 +351,9 @@ Otherwise run `gh run rerun <run-id> --failed`. After 7 days the build artifacts
 Once public, never re-run: the create step refuses. If only the formula bump failed, see
 [The Homebrew formula](#the-homebrew-formula).
 
-Before a re-cut, move the unreleased version's changelog section back under `[Unreleased]`, or
-`release-prep` refuses. After replacing a public release, keep its section and say in the new one
-what it replaces.
+Before a re-cut, move the unreleased version's changelog entries back under `[Unreleased]` and
+delete its heading, or `release-prep` refuses. After replacing a public release, keep its section
+and add an `[Unreleased]` entry saying what the new version replaces.
 
 ## Yank / rollback
 
@@ -386,8 +385,8 @@ Update `CHANGELOG.md` retroactively only if the defect introduced a security or 
 
 Release writes via `GITHUB_TOKEN` are logged in repository audit logs. A suspicious release can be
 traced to the workflow run that created it by cross-referencing the run ID with the release creation
-timestamp. The one write outside this repository is the formula bump, which lands in the tap's
-history attributed to the tap App.
+timestamp. The workflow's one write outside this repository is the formula bump, which lands in the
+tap's history attributed to the tap App.
 
 ## Why these choices
 
