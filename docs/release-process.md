@@ -11,8 +11,7 @@ Releases are triggered by pushing a `v*` tag from `main`. The
 must hold an executable `lore`, which on x86_64 Linux must also report the tagged version. It then
 publishes a GitHub Release with the archives, `SHA256SUMS` and the matching CHANGELOG section.
 
-The publish step is gated by a `release` GitHub Environment that requires owner approval. Push
-permission alone cannot ship a release.
+The publish step is gated by a `release` GitHub Environment that requires owner approval.
 
 ## Prerequisites
 
@@ -61,8 +60,8 @@ One-time setup, performed by the repository owner:
      --jq '.branch_policies[] | {name, type}'
    ```
 
-   Without reviewers, the publish job pauses indefinitely: configure them, then approve the pending
-   deployment. Without the tag rule, it fails at the gate: add the rule, then run
+   Without reviewers, the publish job ships unapproved: configure them before you push a tag.
+   Without the tag rule, it fails at the gate: add the rule, then run
    `gh run rerun <run-id> --failed`. Removing or emptying the reviewers list collapses the security
    boundary. Do not change without an explicit security review.
 2. **Homebrew tap App**. The publish job bumps the formula in `attila/homebrew-tap`, which
@@ -214,28 +213,25 @@ Expected: SHA256 verification passes, binary executes, version string matches th
 
 ## The Homebrew formula
 
-The publish job bumps `Formula/lore.rb` in `attila/homebrew-tap` as its last step, so a stable
-release never leaves the tap on the previous version. Prereleases are skipped. The job runs
-[`scripts/bump-tap-formula.sh`](../scripts/bump-tap-formula.sh).
+The publish job bumps `Formula/lore.rb` in `attila/homebrew-tap` as its last step. Prereleases are
+skipped. The job runs [`scripts/bump-tap-formula.sh`](../scripts/bump-tap-formula.sh).
 
 It rewrites the tag and the version in every download URL and the checksum beside each. It then
-commits through the GitHub API with the tap App's token. Its header says why neither `GITHUB_TOKEN`
-nor a git push would do.
+commits through the GitHub API with the tap App's token.
 
 The script refuses rather than guesses. It fails on a missing checksum, an archive name without the
 old version in it, or a URL left on the old version. It also fails on a checksum absent from the
-release. Rerunning it on a current formula does nothing and exits cleanly.
+release.
 
-If the bump step fails after the release is published, do not re-run the workflow (see failure mode
-5). Fix the cause, then run the script by hand against the published release, with `GH_TOKEN` set to
-an installation token for the tap App. Your own token does not work: GitHub signs an API commit only
-for an App or a bot, and the tap rejects an unsigned one.
+If only the bump failed, the release is public: do not re-run. Print the published checksums:
 
 ```sh
-gh release download vX.Y.Z --repo attila/lore --pattern SHA256SUMS --dir /tmp/lore-sums
-GH_TOKEN=<installation-token> VERSION=vX.Y.Z SUMS=/tmp/lore-sums/SHA256SUMS \
-    scripts/bump-tap-formula.sh
+gh release download vX.Y.Z --repo attila/lore --pattern SHA256SUMS --output -
 ```
+
+In the tap's `Formula/lore.rb`, put the new version in every URL, in the tag and the archive name,
+and the matching checksum below each. Push that as a signed commit; the tap rejects an unsigned one.
+Fix the cause before the next release.
 
 Verify on a clean machine:
 
@@ -283,14 +279,17 @@ When stabilising an alpha/beta/rc into a stable release (e.g. `v0.1.0` after `v0
 
 ### 1. Tag pushed from a non-main commit
 
-The workflow builds the tagged SHA, not `main`, so a wrong SHA ships the wrong tree. Before
-publishing, cancel the run (`gh run cancel <run-id>`), delete the tag (§2) and tag the right commit:
-that version was never public. Afterwards, withdraw it (§4).
+The workflow builds the tagged SHA, so a wrong SHA ships the wrong tree. Cancel the run with
+`gh run cancel <run-id>`, which may come too late or leave a draft. Never re-run it: that publishes
+the wrong commit. Once it stops, look for a release (§4), and replace a public one.
+
+Otherwise delete any draft, then the tag (§2). If the right commit is on `main`, tag it with the
+same version. If `main` needs a change, make it and re-cut at the next patch (§5).
 
 ### 2. `verify` fails on the tagged commit
 
 Re-run a network fault, such as a tool download (§5). For a fault in the code, do _not_ retag the
-same version. Open a fix PR against `main`, merge it, bump the patch (`vX.Y.Z+1`), and re-cut.
+same version. Open a fix PR against `main`, merge it, bump the patch (`vX.Y.Z+1`), and re-cut (§5).
 Cleanup commands:
 
 ```sh
@@ -305,10 +304,9 @@ re-cut (§5), do not drop them. For other faults:
 
 - **Ship without the broken target**: edit the workflow `matrix.target` list on a follow-up commit
   to skip the broken target. Document the gap in CHANGELOG (e.g. "macOS arm64 binary not available
-  for v0.1.0, see v0.1.1"), then bump to `vX.Y.Z+1` and re-cut. Affected users are steered to the
-  next release.
+  for v0.1.0, see v0.1.1"), then bump to `vX.Y.Z+1` and re-cut (§5).
 - **Block the release until fixed**: delete the tag (§2), fix it in a PR and re-cut at the next
-  patch.
+  patch (§5).
 
 **Decision rule**: block if the Homebrew formula installs the broken target. The tap bump would find
 no checksum for it and leave the formula on the previous release. Otherwise shipping without it is
@@ -333,7 +331,7 @@ gh release delete v0.1.0-alpha.1 --yes
 
 Delete a public release only for a wrong commit; [yank](#yank--rollback) a defect. For a stable one,
 first revert its formula commit in `attila/homebrew-tap`. Then delete it with its tag, bump and
-re-cut.
+re-cut (§5).
 
 ```sh
 gh release delete v0.1.0-alpha.1 --cleanup-tag --yes
@@ -350,8 +348,12 @@ and re-cut.
 Otherwise run `gh run rerun <run-id> --failed`. After 7 days the build artifacts are gone: omit
 `--failed` to rebuild everything, within 30 days of the run.
 
-Once public, never re-run: the create step refuses. If only the formula bump failed, run the script
-by hand as in [The Homebrew formula](#the-homebrew-formula).
+Once public, never re-run: the create step refuses. If only the formula bump failed, see
+[The Homebrew formula](#the-homebrew-formula).
+
+Before a re-cut, move the unreleased version's changelog entries back under `[Unreleased]` and
+delete its heading, or `release-prep` refuses. After replacing a public release, keep its section
+and add an `[Unreleased]` entry saying what the new version replaces.
 
 ## Yank / rollback
 
@@ -383,8 +385,8 @@ Update `CHANGELOG.md` retroactively only if the defect introduced a security or 
 
 Release writes via `GITHUB_TOKEN` are logged in repository audit logs. A suspicious release can be
 traced to the workflow run that created it by cross-referencing the run ID with the release creation
-timestamp. The one write outside this repository is the formula bump, which lands in the tap's
-history attributed to the tap App.
+timestamp. The workflow's one write outside this repository is the formula bump, which lands in the
+tap's history attributed to the tap App.
 
 ## Why these choices
 
