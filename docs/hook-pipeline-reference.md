@@ -312,34 +312,43 @@ byte-for-byte identical to what the runtime hook would synthesise for the same t
 
 The hook reads different signals depending on the tool type:
 
-| Tool        | Primary signal                              | Language detection                               | Additional signals |
-| ----------- | ------------------------------------------- | ------------------------------------------------ | ------------------ |
-| Edit, Write | `file_path` → extension + filename terms    | From file extension                              | Transcript tail    |
-| Bash        | Selected `command` words plus `description` | From both in full (for example `cargo` or `npm`) | Transcript tail    |
-| Read        | `file_path`                                 | From file extension                              | Transcript tail    |
+| Tool        | Primary signal                              | Language detection                                  | Additional signals |
+| ----------- | ------------------------------------------- | --------------------------------------------------- | ------------------ |
+| Edit, Write | `file_path` → extension + filename terms    | From file extension                                 | Transcript tail    |
+| Bash        | Selected `command` words plus `description` | From the full text of both fields (cargo, npm, pip) | Transcript tail    |
+| Read        | `file_path`                                 | From file extension                                 | Transcript tail    |
 
 The transcript tail (last user message, up to 200 bytes) provides supplementary context. It helps
 when the tool input alone does not produce enough terms, for example when a Bash command contains
 only short or stop-word terms.
 
-The tail gives no words for certain notices that Claude Code writes itself. These are messages that
-start, leading space aside, with `<task-notification`, `<command-`, `<local-command`,
-`<system-reminder`, `Another Claude session` or `[Image:`. No earlier message replaces it.
+Some messages in the transcript come from Claude Code rather than from you, such as the notice that
+a background task has finished. Their words say nothing about the work in hand, so they are left
+out. This covers messages that start, leading space aside, with `<task-notification`,
+`<local-command`, `<system-reminder`, `Another Claude session` or `[Image:`. The hook does not look
+for an earlier message instead.
+
+A slash command contributes only the text you typed after it. For example, `/review error handling`
+gives "error" and "handling".
 
 ### Words from a Shell Command
 
-The hook takes only some words of a command:
+A command often names folders, files and values that say little about the task. The hook therefore
+takes only the words that say what the command does:
 
-1. A line ending in `\` is joined to the next.
-2. Heredoc bodies are left out. A heredoc whose closing delimiter line is missing is kept.
-3. The rest is split at `;`, `|`, `&`, newlines, parentheses and backticks. Quotes are not honoured.
-4. Leading upper-case `KEY=value` settings are skipped. A part that then starts with `cd` gives
-   nothing.
-5. Each remaining part gives its program name without the path, and the names of its `--options`. It
-   also gives its first two plain words. Those are later words made only of `a` to `z` and `-`, not
-   starting with `-`.
+1. A line continued with `\` is joined to the next one, unless it ends in a comment.
+2. Heredoc bodies are left out. When the closing delimiter line is missing, the text is kept.
+3. The rest is split into parts at `;`, `|`, `&`, newlines, parentheses and backticks. Quotes are
+   not honoured, so a separator inside a quoted argument also starts a new part.
+4. In each part, leading upper-case `KEY=value` settings are skipped. A part that then starts with
+   `cd` gives nothing.
+5. Each remaining part gives its program name without the path, its first two plain words and the
+   names of its `--options`. A plain word contains only the letters `a` to `z` and `-`, and does not
+   start with `-`.
 
-Short options and all other words are ignored.
+Short options and all other words are ignored. For example,
+`cd /srv/app && gh pr create --draft --body-file /tmp/notes.md` gives "gh", "pr", "create", "draft",
+"body" and "file".
 
 For the full details of term extraction, cleaning, and query assembly, see the
 [Search Mechanics Reference](search-mechanics.md).

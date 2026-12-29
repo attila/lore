@@ -66,9 +66,10 @@ are examples:
 | `cargo`                     | `rust`                     |
 | `pip`, `python`             | `python`                   |
 
-**Term extraction.** The command gives only
-[selected words](hook-pipeline-reference.md#words-from-a-shell-command). The whole `description` is
-added after them. Both are split on non-alphabetic boundaries and lowercased.
+**Term extraction.** The `description` is used in full. The command contributes only
+[the words that say what it does](hook-pipeline-reference.md#words-from-a-shell-command): program
+names, the first two plain words after each and long option names. The words from both fields are
+split on non-alphabetic boundaries, lowercased and added to the term pool.
 
 ### Transcript Tail
 
@@ -76,8 +77,10 @@ If the hook input includes a `transcript_path`, the hook reads the last 32 KB of
 finds the most recent user message in the JSONL stream, and extracts up to 200 bytes of content.
 These words are added to the term pool as additional context.
 
-[Certain notices](hook-pipeline-reference.md#query-extraction-from-the-agents-perspective) from
-Claude Code give no words.
+Some messages that Claude Code writes itself contribute no words, and a slash command contributes
+only the text typed after it. The
+[hook pipeline reference](hook-pipeline-reference.md#query-extraction-from-the-agents-perspective)
+describes both rules.
 
 The transcript path must resolve under `$HOME`; paths outside the home directory are skipped without
 a warning.
@@ -379,13 +382,15 @@ containing "validate" in its body would match.
 **Query extraction:**
 
 1. No `file_path` → no language anchor from extension
-2. No language inferred (no `cargo`, `npm`, `pip`)
-3. Words from the command: "gh", "pr", "create", "title", "body", "file"
-4. Every word of the description
+2. No language inferred (no `cargo`, `npm`, `pip` in the text)
+3. Bash tool → takes these words from `command`: "gh", "pr", "create", "title", "body", "file"
+4. Terms from description: "create", "pr", "with", "body", "file", "for", "the", "feature", "branch"
 
 **Term cleaning:**
 
-- Short words, stop words and repeats are discarded
+- "gh", "pr" → discarded (two characters)
+- "with", "for", "the" → discarded (stop words)
+- "create", "body", "file" from the description → discarded (repeats)
 - Surviving terms: "create", "title", "body", "file", "feature", "branch"
 
 **Query assembly:** `create OR title OR body OR file OR feature OR branch`

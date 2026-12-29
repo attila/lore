@@ -175,7 +175,7 @@ fn command_terms(command: &str) -> Vec<String> {
     let mut terms = Vec::new();
     // Join before looking for heredocs: a body starts after the whole
     // continued line that opens it.
-    let joined = command.replace("\\\r\n", " ").replace("\\\n", " ");
+    let joined = join_continued_lines(command);
     for part in without_heredoc_bodies(&joined).split([';', '|', '&', '\n', '(', ')', '`']) {
         let mut words = part
             .split_whitespace()
@@ -201,6 +201,56 @@ fn command_terms(command: &str) -> Vec<String> {
         }
     }
     terms
+}
+
+/// Join each line that ends in an odd number of backslashes to the next, with
+/// a space, unless the line ends inside a comment.
+fn join_continued_lines(command: &str) -> String {
+    let mut joined = String::with_capacity(command.len());
+    let mut quote = None;
+    let mut comment = false;
+    let mut word_start = true;
+    for line in command.split_inclusive('\n') {
+        let ended = line
+            .strip_suffix('\n')
+            .map(|text| text.strip_suffix('\r').unwrap_or(text));
+        let mut chars = ended.unwrap_or(line).chars();
+        while !comment && let Some(c) = chars.next() {
+            match (quote, c) {
+                (None | Some('"'), '\\') => {
+                    // A backslash that ends the line leaves `word_start` as
+                    // it was: the next line carries on from there.
+                    if chars.next().is_some() {
+                        word_start = false;
+                    }
+                    continue;
+                }
+                (None, '#') if word_start => comment = true,
+                (None, '\'' | '"') => quote = Some(c),
+                (Some(open), _) if c == open => quote = None,
+                _ => {}
+            }
+            // A backtick is left out so that the line after an inline
+            // `# note` in backticks is still joined.
+            word_start = quote.is_none() && (c.is_whitespace() || ";|&()<>".contains(c));
+        }
+
+        let head = ended.and_then(|text| text.strip_suffix('\\'));
+        // An even number of backslashes before the last one makes it odd.
+        let continued = head.filter(|head| {
+            !comment && (head.len() - head.trim_end_matches('\\').len()).is_multiple_of(2)
+        });
+        if let Some(head) = continued {
+            joined.push_str(head);
+            joined.push(' ');
+        } else {
+            joined.push_str(line);
+            // Keep `quote`: a quoted argument can span lines, and a `#` in its
+            // later lines starts no comment.
+            (comment, word_start) = (false, true);
+        }
+    }
+    joined
 }
 
 /// Drop the body and closing line of every heredoc in `command`, taking the
@@ -806,6 +856,92 @@ mod tests {
             bash_terms("cat <<EOF \\\n  | kubectl apply -f -\nsecret body\nEOF\ngit push"),
             ["cat", "kubectl", "apply", "git", "push"]
         );
+    }
+
+    #[test]
+    fn command_words_do_not_continue_a_comment_or_an_escaped_backslash() {
+        let cases: [(&str, &[&str]); 9] = [
+            (
+                "ls \\\n# see \\\ncargo test",
+                &["ls", "see", "cargo", "test"],
+            ),
+            (
+                "echo one\n# see \\\ncargo test",
+                &["echo", "one", "see", "cargo", "test"],
+            ),
+            (
+                "echo don\\'t # see \\\ncargo test",
+                &["echo", "see", "cargo", "test"],
+            ),
+            (
+                "echo 'a\\' # see \\\ncargo test",
+                &["echo", "see", "cargo", "test"],
+            ),
+            (
+                "# copy the files from C:\\data\\\ncargo test",
+                &["copy", "the", "cargo", "test"],
+            ),
+            ("ls # see C:\\\ncargo test", &["ls", "see", "cargo", "test"]),
+            (
+                "echo first second\\\\\ncargo test",
+                &["echo", "first", "cargo", "test"],
+            ),
+            ("(ls)# see \\\ncargo test", &["ls", "see", "cargo", "test"]),
+            (
+                "echo \"one\ntwo\" # see \\\ncargo test",
+                &["echo", "two", "see", "cargo", "test"],
+            ),
+        ];
+        for (command, expected) in cases {
+            for command in [command.to_string(), command.replace('\n', "\r\n")] {
+                assert_eq!(bash_terms(&command), expected, "{command:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn command_words_continue_a_line_whose_hash_starts_no_comment() {
+        // `/x/alone` gives "alone" only when its line is read as a command of
+        // its own, so it has to stay the first word of that line.
+        let cases: [(&str, &[&str]); 11] = [
+            (
+                "# step\ngh pr create \\\n/x/alone --draft",
+                &["step", "gh", "pr", "create", "draft"],
+            ),
+            (
+                "echo \\;# one \\\n/x/alone --draft",
+                &["echo", "one", "draft"],
+            ),
+            (
+                "gh pr create --body \"One\n\nFixes #12\" \\\n/x/alone --draft",
+                &["gh", "pr", "create", "body", "fixes", "draft"],
+            ),
+            (
+                "echo \"a\\\" # b\" \\\n/x/alone --draft",
+                &["echo", "draft"],
+            ),
+            (
+                "gh pr create --title \"Fix #12\" \\\n/x/alone --draft",
+                &["gh", "pr", "create", "title", "draft"],
+            ),
+            (
+                "gh pr create --title \"Fix # 12\" \\\n/x/alone --draft",
+                &["gh", "pr", "create", "title", "draft"],
+            ),
+            ("echo a#b \\\n/x/alone --draft", &["echo", "draft"]),
+            ("echo a\\\\\\\n/x/alone --draft", &["echo", "draft"]),
+            ("echo a\\\n#b \\\n/x/alone --draft", &["echo", "a", "draft"]),
+            ("echo \\# \\\n/x/alone --draft", &["echo", "draft"]),
+            (
+                "cat <<EOF `# note` \\\n| wc\nbody\nEOF\nmake",
+                &["cat", "note", "wc", "make"],
+            ),
+        ];
+        for (command, expected) in cases {
+            for command in [command.to_string(), command.replace('\n', "\r\n")] {
+                assert_eq!(bash_terms(&command), expected, "{command:?}");
+            }
+        }
     }
 
     #[test]

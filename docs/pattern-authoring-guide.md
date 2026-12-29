@@ -118,17 +118,17 @@ covers the essentials; see [Search Mechanics Reference](search-mechanics.md) for
 
 When an agent uses a tool, the hook extracts search terms from its input:
 
-| Signal          | Source                              | Example                                                |
-| --------------- | ----------------------------------- | ------------------------------------------------------ |
-| File extension  | `file_path` in Edit/Write           | `.rs` → language anchor "rust"                         |
-| Filename terms  | `file_path` basename                | `validate_email.rs` → "validate", "email"              |
-| Bash call       | `command` and `description` fields  | `cargo clippy` → language "rust", "cargo" and "clippy" |
-| Transcript tail | Last user message (up to 200 bytes) | Additional context terms                               |
+| Signal          | Source                              | Example                                                                                 |
+| --------------- | ----------------------------------- | --------------------------------------------------------------------------------------- |
+| File extension  | `file_path` in Edit/Write           | `.rs` → language anchor "rust"                                                          |
+| Filename terms  | `file_path` basename                | `validate_email.rs` → "validate", "email"                                               |
+| Bash call       | `command` and `description` fields  | `cargo clippy` → language "rust", "cargo" and "clippy", plus terms from the description |
+| Transcript tail | Last user message (up to 200 bytes) | Additional context terms                                                                |
 
-A command gives only its program names, subcommands and long option names, while the description
-goes in whole. A file name or value inside a command seldom finds your pattern unless the
-description mentions it.
-[Words from a shell command](hook-pipeline-reference.md#words-from-a-shell-command) has the exact
+The description goes into the query in full. A command contributes only the words that say what it
+does: program names, the first two plain words after each and long option names. A file name or
+value inside a command therefore seldom finds your pattern, unless the description mentions it. See
+[Words from a Shell Command](hook-pipeline-reference.md#words-from-a-shell-command) for the exact
 rule.
 
 These terms are assembled into an FTS5 query. When a language is detected, the query takes the form

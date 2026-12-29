@@ -1583,7 +1583,7 @@ impl HookInput {
             .as_deref()
             .and_then(|p| validate_transcript_path(Path::new(p)))
             .and_then(|canonical| last_user_message(&canonical))
-            .filter(|message| !is_machine_notice(message));
+            .and_then(typed_text);
 
         CallContext {
             tool_name: self.tool_name.clone(),
@@ -1599,19 +1599,28 @@ impl HookInput {
 /// rather than the user.
 const MACHINE_NOTICE_PREFIXES: &[&str] = &[
     "<task-notification",
-    "<command-",
     "<local-command",
     "<system-reminder",
     "Another Claude session",
     "[Image:",
 ];
 
-/// Returns `true` if `message` opens like one of the listed notices.
-fn is_machine_notice(message: &str) -> bool {
-    let message = message.trim_start();
-    MACHINE_NOTICE_PREFIXES
+/// The part of a user-role transcript entry that the user typed: the arguments
+/// of a slash command, nothing of a listed notice, and otherwise all of it.
+fn typed_text(message: String) -> Option<String> {
+    let opening = message.trim_start();
+    if opening.starts_with("<command-") {
+        let (_, rest) = opening.split_once("<command-args>")?;
+        let args = rest
+            .rsplit_once("</command-args>")
+            .map_or(rest, |(args, _)| args)
+            .trim();
+        return (!args.is_empty()).then(|| args.to_string());
+    }
+    let notice = MACHINE_NOTICE_PREFIXES
         .iter()
-        .any(|prefix| message.starts_with(prefix))
+        .any(|prefix| opening.starts_with(prefix));
+    (!notice).then_some(message)
 }
 
 /// Returns `true` if the agent type is read-only and should not receive
@@ -2200,7 +2209,6 @@ mod tests {
         temp_env::with_vars([("HOME", Some(home_str.as_ref()))], || {
             for notice in [
                 "<task-notification>done</task-notification>",
-                "<command-name>/clear</command-name>",
                 "<local-command-stdout></local-command-stdout>",
                 "  \n<system-reminder>note</system-reminder>",
                 "Another Claude session sent a message",
@@ -2211,6 +2219,64 @@ mod tests {
             assert_eq!(
                 tail_for("why does <command-name> appear?").as_deref(),
                 Some("why does <command-name> appear?"),
+            );
+        });
+    }
+
+    #[test]
+    fn typed_text_of_a_slash_command_is_its_arguments() {
+        let message = "<command-message>review</command-message>\n\
+                       <command-name>/review</command-name>\n";
+        let name_first = "<command-name>/review</command-name>\n\
+                          <command-message>review</command-message>\n";
+        for head in [
+            message,
+            name_first,
+            "  \n<command-name>/review</command-name>",
+        ] {
+            for (rest, expected) in [
+                (
+                    "<command-args> error handling\n</command-args>",
+                    Some("error handling"),
+                ),
+                ("<command-args>error handling", Some("error handling")),
+                (
+                    "<command-args>a <command-args>b</command-args> <i>c</i></command-args>",
+                    Some("a <command-args>b</command-args> <i>c</i>"),
+                ),
+                ("<command-args> \n </command-args>", None),
+                ("", None),
+            ] {
+                let message = format!("{head}{rest}");
+                assert_eq!(typed_text(message).as_deref(), expected, "{head}{rest}");
+            }
+        }
+    }
+
+    #[test]
+    fn to_call_context_keeps_the_arguments_of_a_slash_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let transcript = home.join("transcript.jsonl");
+        let content = "<command-name>/review</command-name>\n\
+                       <command-args>error handling</command-args>";
+        let line = serde_json::json!({"type": "user", "message": {"content": content}});
+        std::fs::write(&transcript, format!("{line}\n")).unwrap();
+        let input = HookInput {
+            hook_event_name: "PreToolUse".to_string(),
+            session_id: None,
+            tool_name: Some("Bash".to_string()),
+            tool_input: Some(serde_json::json!({"command": "ls"})),
+            agent_type: None,
+            transcript_path: Some(transcript.to_string_lossy().to_string()),
+            tool_response: None,
+        };
+
+        let home_str = home.to_string_lossy();
+        temp_env::with_vars([("HOME", Some(home_str.as_ref()))], || {
+            assert_eq!(
+                input.to_call_context().transcript_tail.as_deref(),
+                Some("error handling"),
             );
         });
     }

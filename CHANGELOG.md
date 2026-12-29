@@ -8,9 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Before a tool runs, the hook searches with a shell command's program names, subcommands and long
-  options instead of every word, and takes no words from certain notices that Claude Code writes
-  itself. (#104)
+- Before a tool runs, the hook takes only program names, long options and up to two plain words per
+  program from a shell command. (#104)
+- The hook takes no search words from certain messages that Claude Code writes itself, such as the
+  notice that a background task has finished. (#104)
 
 ### Fixed
 
