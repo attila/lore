@@ -20,6 +20,15 @@ fn script_path() -> PathBuf {
 /// Pack a scratch archive holding `lore` with the given body and mode, or only
 /// a licence file when there is none.
 fn archive(dir: &TempDir, lore: Option<(&str, u32)>) -> PathBuf {
+    let names: &[&str] = match lore {
+        Some(_) => &["lore", "LICENSE-MIT"],
+        None => &["LICENSE-MIT"],
+    };
+    archive_entries(dir, lore, names)
+}
+
+/// As `archive`, handing `tar` the given entries.
+fn archive_entries(dir: &TempDir, lore: Option<(&str, u32)>, entries: &[&str]) -> PathBuf {
     let stage = dir.path().join("stage");
     fs::create_dir(&stage).unwrap();
     fs::write(stage.join("LICENSE-MIT"), "licence\n").unwrap();
@@ -35,7 +44,7 @@ fn archive(dir: &TempDir, lore: Option<(&str, u32)>) -> PathBuf {
         .arg(&archive)
         .arg("-C")
         .arg(&stage)
-        .arg(".")
+        .args(entries)
         .assert()
         .success();
     archive
@@ -61,6 +70,17 @@ fn accepts_good_archive_with_matching_version() {
     let archive = archive(&dir, Some((STUB, 0o755)));
 
     check(&archive, Some("1.2.3")).assert().success();
+}
+
+#[test]
+fn rejects_archive_packed_as_a_folder() {
+    let dir = TempDir::new().unwrap();
+    let archive = archive_entries(&dir, Some((STUB, 0o755)), &["."]);
+
+    check(&archive, None)
+        .assert()
+        .code(1)
+        .stderr(contains("an entry for its own top folder"));
 }
 
 #[test]

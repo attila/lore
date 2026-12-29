@@ -8,8 +8,9 @@ post-release verification, hotfixes, failure recovery, and yank/rollback.
 Releases are triggered by pushing a `v*` tag from `main`. The
 [`release.yml`](../.github/workflows/release.yml) workflow runs the project quality gates
 (`just ci`) and cross-compiles every target in its build matrix via `cargo-zigbuild`. Each archive
-must hold an executable `lore`, which on x86_64 Linux must also report the tagged version. It then
-publishes a GitHub Release with the archives, `SHA256SUMS` and the matching CHANGELOG section.
+must hold an executable `lore`, which on x86_64 Linux must also report the tagged version, and no
+`./` entry. It then publishes a GitHub Release with the archives, `SHA256SUMS` and the matching
+CHANGELOG section.
 
 The publish step is gated by a `release` GitHub Environment that requires owner approval.
 
@@ -123,19 +124,7 @@ demand" framing this project was built on. Cut a release when there is something
    - **Do not run `just changelog`**: that recipe regenerates CHANGELOG from git-cliff and would
      clobber hand-curated breaking notices.
 
-3. **Patch-vs-minor exception**: `release-prep` rotates the _entire_ `[Unreleased]` block. For a
-   hotfix patch where `[Unreleased]` contains entries unrelated to the hotfix, run `release-prep`
-   first. Then hand-edit the rotated CHANGELOG to move non-hotfix entries back into a fresh
-   `[Unreleased]` block before committing. Concretely:
-
-   ```sh
-   just release-prep 0.1.1
-   # CHANGELOG now has: [Unreleased] (empty) + [0.1.1] - <today> with everything inside.
-   $EDITOR CHANGELOG.md
-   # Move non-hotfix bullets from [0.1.1] back up to [Unreleased].
-   ```
-
-4. **Run `release-prep`**:
+3. **Run `release-prep`**:
 
    ```sh
    just release-prep 0.1.0-alpha.1
@@ -145,7 +134,7 @@ demand" framing this project was built on. Cut a release when there is something
    instructions. Refuses on bad input (invalid semver, missing `[Unreleased]`, conflicting
    `[VERSION]`, or empty `[Unreleased]` block) before mutating any file.
 
-5. **Open a release-prep PR**. Use the `chore:` conventional-commit type for the message. The
+4. **Open a release-prep PR**. Use the `chore:` conventional-commit type for the message. The
    branch-prefix allowlist (`workflows/git-branch-pr.md`, injected universal pattern) covers
    `feat/`, `fix/`, `refactor/`, `doc/`, `ci/`, `deps/`. `chore/` is not on the list, so name the
    branch with the `ci/` prefix (release plumbing is closest to CI):
@@ -160,7 +149,7 @@ demand" framing this project was built on. Cut a release when there is something
    Wait for CI green. Owner merges per the merge-ownership convention (also in
    `workflows/git-branch-pr.md`): only the repository owner merges PRs and cuts releases.
 
-6. **Tag from `main` only**:
+5. **Tag from `main` only**:
 
    ```sh
    git checkout main
@@ -171,7 +160,7 @@ demand" framing this project was built on. Cut a release when there is something
 
    Tagging from any other branch is forbidden: see Failure Modes §1 for why.
 
-7. **Approve the publish job**. The workflow runs `verify` and `build` automatically. When the
+6. **Approve the publish job**. The workflow runs `verify` and `build` automatically. When the
    matrix completes, `publish` pauses for owner approval at the `release` Environment gate. Open the
    workflow run in the GitHub Actions UI and click "Review deployments → Approve".
 
@@ -243,27 +232,12 @@ lore --version
 
 ## Hotfix path
 
-Hotfixes follow the same merge-then-tag flow as regular releases, with one constraint. The hotfix
-branches off the _tagged commit_ (not the `HEAD` of main), then merges to main, then is tagged from
-main.
+Branch the fix from `main`, or from the tag if that is easier to test, and merge it by pull request.
+After the merge, check out `main`, pull and follow [Cutting a release](#cutting-a-release). Keep
+every changelog line, because everything on `main` ships, and pick the version from what the block
+holds.
 
-```sh
-git checkout v0.1.0
-git checkout -b fix/critical-thing
-# ... fix and commit ...
-git push --set-upstream origin HEAD
-gh pr create --draft --title 'fix: critical thing' --body-file /tmp/pr-body.md
-# Owner reviews, merges to main.
-git checkout main && git pull
-just release-prep 0.1.1
-# (move non-hotfix entries back to [Unreleased] per §3 above)
-git commit -am 'chore(release): cut v0.1.1'
-# ... PR + merge + tag from main as usual ...
-```
-
-Never tag directly from a hotfix branch: every released SHA must be reachable from `main`. If the
-hotfix conflicts with the `HEAD` of main beyond a clean cherry-pick, escalate to a regular minor
-bump rather than forcing a hotfix.
+Never tag a hotfix branch, so that every released commit is reachable from `main`.
 
 ## Prerelease promotion
 
@@ -370,8 +344,7 @@ gh release edit v0.1.0 --prerelease
 $EDITOR /tmp/yanked-notice.md   # explain the defect; link to the fix release
 gh release edit v0.1.0 --notes-file /tmp/yanked-notice.md
 
-# 3. Cut a replacement release at the next patch version with the fix included.
-#    (Follow the standard cut procedure above.)
+# 3. Release the fix as under "Hotfix path".
 ```
 
 The README pins `VERSION=` and versioned URLs, so edit its version. Homebrew serves the yanked
