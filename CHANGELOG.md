@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Before a tool runs, the hook searches with a shell command's program names, subcommands and long
+  options instead of every word, and takes no words from certain notices that Claude Code writes
+  itself. (#104)
+
 ### Fixed
 
 - Unpacking a release archive no longer makes the folder you unpack into private to its owner.

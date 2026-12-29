@@ -1582,7 +1582,8 @@ impl HookInput {
             .transcript_path
             .as_deref()
             .and_then(|p| validate_transcript_path(Path::new(p)))
-            .and_then(|canonical| last_user_message(&canonical));
+            .and_then(|canonical| last_user_message(&canonical))
+            .filter(|message| !is_machine_notice(message));
 
         CallContext {
             tool_name: self.tool_name.clone(),
@@ -1592,6 +1593,25 @@ impl HookInput {
             transcript_tail,
         }
     }
+}
+
+/// How certain user-role transcript entries begin when Claude Code wrote them
+/// rather than the user.
+const MACHINE_NOTICE_PREFIXES: &[&str] = &[
+    "<task-notification",
+    "<command-",
+    "<local-command",
+    "<system-reminder",
+    "Another Claude session",
+    "[Image:",
+];
+
+/// Returns `true` if `message` opens like one of the listed notices.
+fn is_machine_notice(message: &str) -> bool {
+    let message = message.trim_start();
+    MACHINE_NOTICE_PREFIXES
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
 }
 
 /// Returns `true` if the agent type is read-only and should not receive
@@ -2148,6 +2168,49 @@ mod tests {
                 cc.transcript_tail.as_deref(),
                 Some("refactor the auth flow"),
                 "eager transcript-tail read must populate the field",
+            );
+        });
+    }
+
+    #[test]
+    fn to_call_context_takes_no_words_from_a_machine_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let transcript = home.join("transcript.jsonl");
+        let input = HookInput {
+            hook_event_name: "PreToolUse".to_string(),
+            session_id: None,
+            tool_name: Some("Bash".to_string()),
+            tool_input: Some(serde_json::json!({"command": "ls"})),
+            agent_type: None,
+            transcript_path: Some(transcript.to_string_lossy().to_string()),
+            tool_response: None,
+        };
+        let tail_for = |message: &str| {
+            let line = serde_json::json!({"type": "user", "message": {"content": message}});
+            std::fs::write(
+                &transcript,
+                format!("{{\"type\":\"user\",\"message\":{{\"content\":\"earlier\"}}}}\n{line}\n"),
+            )
+            .unwrap();
+            input.to_call_context().transcript_tail
+        };
+
+        let home_str = home.to_string_lossy();
+        temp_env::with_vars([("HOME", Some(home_str.as_ref()))], || {
+            for notice in [
+                "<task-notification>done</task-notification>",
+                "<command-name>/clear</command-name>",
+                "<local-command-stdout></local-command-stdout>",
+                "  \n<system-reminder>note</system-reminder>",
+                "Another Claude session sent a message",
+                "[Image: source: shot.png]",
+            ] {
+                assert_eq!(tail_for(notice), None, "{notice}");
+            }
+            assert_eq!(
+                tail_for("why does <command-name> appear?").as_deref(),
+                Some("why does <command-name> appear?"),
             );
         });
     }

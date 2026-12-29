@@ -54,11 +54,11 @@ camelCase transitions, then lowercased. `ValidateEmail.rs` produces "validate" a
 
 ### Bash Signals
 
-When the tool is Bash, the hook reads the `description` field (falling back to `command`). Two
+When the tool is Bash, the hook reads both the `command` and the `description` fields. Two
 extractions occur:
 
-**Language inference.** The command text is scanned for tool names that imply a language. These are
-examples:
+**Language inference.** The full text of both is scanned for tool names that imply a language. These
+are examples:
 
 | Command contains            | Inferred language          |
 | --------------------------- | -------------------------- |
@@ -66,14 +66,18 @@ examples:
 | `cargo`                     | `rust`                     |
 | `pip`, `python`             | `python`                   |
 
-**Term extraction.** The full text is split on whitespace and non-alphabetic boundaries, then
-lowercased and added to the term pool.
+**Term extraction.** The command gives only
+[selected words](hook-pipeline-reference.md#words-from-a-shell-command). The whole `description` is
+added after them. Both are split on non-alphabetic boundaries and lowercased.
 
 ### Transcript Tail
 
 If the hook input includes a `transcript_path`, the hook reads the last 32 KB of the file. It then
 finds the most recent user message in the JSONL stream, and extracts up to 200 bytes of content.
 These words are added to the term pool as additional context.
+
+[Certain notices](hook-pipeline-reference.md#query-extraction-from-the-agents-perspective) from
+Claude Code give no words.
 
 The transcript path must resolve under `$HOME`; paths outside the home directory are skipped without
 a warning.
@@ -375,17 +379,16 @@ containing "validate" in its body would match.
 **Query extraction:**
 
 1. No `file_path` → no language anchor from extension
-2. Bash tool → reads `description` field: "Create PR with body file for the feature branch"
-3. No language inferred (no `cargo`, `npm`, `pip` in the text)
-4. Terms from description: "create", "pr", "with", "body", "file", "for", "the", "feature", "branch"
+2. No language inferred (no `cargo`, `npm`, `pip`)
+3. Words from the command: "gh", "pr", "create", "title", "body", "file"
+4. Every word of the description
 
 **Term cleaning:**
 
-- "pr" → discarded (two characters)
-- "with", "for", "the" → discarded (stop words)
-- Surviving terms: "create", "body", "file", "feature", "branch"
+- Short words, stop words and repeats are discarded
+- Surviving terms: "create", "title", "body", "file", "feature", "branch"
 
-**Query assembly:** `create OR body OR file OR feature OR branch`
+**Query assembly:** `create OR title OR body OR file OR feature OR branch`
 
 **FTS5 search:** Matches the "GitHub Pull Requests" section of `agents/unattended-work.md`, which
 contains "creating PRs," "body," and "file" in its body text. Porter stemming maps "create" to the

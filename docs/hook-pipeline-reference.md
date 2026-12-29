@@ -312,15 +312,34 @@ byte-for-byte identical to what the runtime hook would synthesise for the same t
 
 The hook reads different signals depending on the tool type:
 
-| Tool        | Primary signal                           | Language detection                  | Additional signals |
-| ----------- | ---------------------------------------- | ----------------------------------- | ------------------ |
-| Edit, Write | `file_path` → extension + filename terms | From file extension                 | Transcript tail    |
-| Bash        | `description` (fallback: `command`)      | From command text (cargo, npm, pip) | Transcript tail    |
-| Read        | `file_path`                              | From file extension                 | Transcript tail    |
+| Tool        | Primary signal                              | Language detection                               | Additional signals |
+| ----------- | ------------------------------------------- | ------------------------------------------------ | ------------------ |
+| Edit, Write | `file_path` → extension + filename terms    | From file extension                              | Transcript tail    |
+| Bash        | Selected `command` words plus `description` | From both in full (for example `cargo` or `npm`) | Transcript tail    |
+| Read        | `file_path`                                 | From file extension                              | Transcript tail    |
 
 The transcript tail (last user message, up to 200 bytes) provides supplementary context. It helps
 when the tool input alone does not produce enough terms, for example when a Bash command contains
 only short or stop-word terms.
+
+The tail gives no words for certain notices that Claude Code writes itself. These are messages that
+start, leading space aside, with `<task-notification`, `<command-`, `<local-command`,
+`<system-reminder`, `Another Claude session` or `[Image:`. No earlier message replaces it.
+
+### Words from a Shell Command
+
+The hook takes only some words of a command:
+
+1. A line ending in `\` is joined to the next.
+2. Heredoc bodies are left out. A heredoc whose closing delimiter line is missing is kept.
+3. The rest is split at `;`, `|`, `&`, newlines, parentheses and backticks. Quotes are not honoured.
+4. Leading upper-case `KEY=value` settings are skipped. A part that then starts with `cd` gives
+   nothing.
+5. Each remaining part gives its program name without the path, and the names of its `--options`. It
+   also gives its first two plain words. Those are later words made only of `a` to `z` and `-`, not
+   starting with `-`.
+
+Short options and all other words are ignored.
 
 For the full details of term extraction, cleaning, and query assembly, see the
 [Search Mechanics Reference](search-mechanics.md).
