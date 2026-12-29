@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Unpacking a release archive no longer makes the folder you unpack into private to its owner.
+  (#103)
+
 ## [0.7.1] - 2026-12-22
 
 ### Changed
