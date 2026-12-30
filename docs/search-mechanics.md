@@ -82,7 +82,7 @@ The hook finds these words in four steps:
 1. It joins a line that ends in `\` to the next line. A `\` at the end of a comment joins nothing.
 2. It removes the body of every heredoc. If the closing delimiter is missing, the text stays.
 3. It splits the command at `;`, `|`, `&`, newlines, parentheses and backticks, so that each command
-   in a chain adds its own words. A separator inside a quoted argument splits the command too.
+   in a chain adds its own words. Quoted arguments and comments are split in the same way.
 4. In each part, it skips variables set at the start, such as `LORE_TRACE=0`, when their names are
    in upper case. It then drops the part if the program is `cd`.
 

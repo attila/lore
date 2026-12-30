@@ -145,9 +145,9 @@ A future agent integration writes its own adapter (mapping its native event form
 ### Eager transcript-tail read
 
 `HookInput::to_call_context()` reads the transcript tail up front. When `transcript_path` is present
-and validates against `$HOME`, the adapter reads the last 32 KB. It stores the text of the last user
-message on the `CallContext`. The engine's `extract_query` then reads `cc.transcript_tail` directly
-without touching the filesystem.
+and validates against `$HOME`, the adapter reads the last 32 KB. It stores what the user typed in
+the last message, if anything, on the `CallContext`. The engine's `extract_query` then reads
+`cc.transcript_tail` directly without touching the filesystem.
 
 The `skip_agent` short-circuit for Explore and Plan subagents runs _before_ `to_call_context`, so
 read-only subagents bypass the transcript read entirely. The eager read only fires on tool calls
