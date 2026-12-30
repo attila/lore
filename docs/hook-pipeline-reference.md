@@ -145,9 +145,9 @@ A future agent integration writes its own adapter (mapping its native event form
 ### Eager transcript-tail read
 
 `HookInput::to_call_context()` reads the transcript tail up front. When `transcript_path` is present
-and validates against `$HOME`, the adapter reads up to the documented byte cap and stores the result
-on the `CallContext`. The engine's `extract_query` then reads `cc.transcript_tail` directly without
-touching the filesystem.
+and validates against `$HOME`, the adapter reads the last 32 KB. It stores what the user typed in
+the last message, if anything, on the `CallContext`. The engine's `extract_query` then reads
+`cc.transcript_tail` directly without touching the filesystem.
 
 The `skip_agent` short-circuit for Explore and Plan subagents runs _before_ `to_call_context`, so
 read-only subagents bypass the transcript read entirely. The eager read only fires on tool calls
@@ -312,15 +312,19 @@ byte-for-byte identical to what the runtime hook would synthesise for the same t
 
 The hook reads different signals depending on the tool type:
 
-| Tool        | Primary signal                           | Language detection                  | Additional signals |
-| ----------- | ---------------------------------------- | ----------------------------------- | ------------------ |
-| Edit, Write | `file_path` → extension + filename terms | From file extension                 | Transcript tail    |
-| Bash        | `description` (fallback: `command`)      | From command text (cargo, npm, pip) | Transcript tail    |
-| Read        | `file_path`                              | From file extension                 | Transcript tail    |
+| Tool        | Primary signal                           | Language detection                 | Additional signals |
+| ----------- | ---------------------------------------- | ---------------------------------- | ------------------ |
+| Edit, Write | `file_path` → extension + filename terms | From file extension                | Transcript tail    |
+| Bash        | `description` + selected `command` words | From both fields (cargo, npm, pip) | Transcript tail    |
+| Read        | `file_path`                              | From file extension                | Transcript tail    |
 
-The transcript tail (last user message, up to 200 bytes) provides supplementary context. It helps
-when the tool input alone does not produce enough terms, for example when a Bash command contains
-only short or stop-word terms.
+The [transcript tail](search-mechanics.md#transcript-tail) (last user message, up to 200 bytes)
+provides supplementary context. It helps when the tool input alone does not produce enough terms,
+for example when a Bash command contains only short or stop-word terms.
+
+A shell command adds only [selected words](search-mechanics.md#bash-signals): program names, the
+first two plain words after each and long option names. Paths, file names with an extension and most
+values stay out of the query unless the `description` mentions them.
 
 For the full details of term extraction, cleaning, and query assembly, see the
 [Search Mechanics Reference](search-mechanics.md).

@@ -40,6 +40,14 @@ fn extract_queries_bash_cargo_command_emits_rust_anchor_with_enrichment() {
 }
 
 #[test]
+fn extract_queries_bash_takes_only_the_program_subcommands_and_long_options() {
+    let out = run(
+        r#"{"tool_name":"Bash","tool_input":{"command":"cd /srv/app && gh pr create --draft --body-file /tmp/notes.md"}}"#,
+    );
+    assert_eq!(out.trim(), "create OR draft OR body OR file");
+}
+
+#[test]
 fn extract_queries_edit_typescript_file_emits_typescript_anchor() {
     let out = run(r#"{"tool_name":"Edit","tool_input":{"file_path":"app/page.tsx"}}"#);
     assert!(out.contains("typescript"), "got: {out:?}");

@@ -54,11 +54,11 @@ camelCase transitions, then lowercased. `ValidateEmail.rs` produces "validate" a
 
 ### Bash Signals
 
-When the tool is Bash, the hook reads the `description` field (falling back to `command`). Two
+When the tool is Bash, the hook reads both the `command` and the `description` fields. Two
 extractions occur:
 
-**Language inference.** The command text is scanned for tool names that imply a language. These are
-examples:
+**Language inference.** The full text of both fields, heredocs included, is scanned for tool names
+that imply a language. These are examples:
 
 | Command contains            | Inferred language          |
 | --------------------------- | -------------------------- |
@@ -66,14 +66,48 @@ examples:
 | `cargo`                     | `rust`                     |
 | `pip`, `python`             | `python`                   |
 
-**Term extraction.** The full text is split on whitespace and non-alphabetic boundaries, then
-lowercased and added to the term pool.
+**Term extraction.** The whole `description` goes into the term pool, the list of candidate search
+terms. A command often names folders, files and values that say little about the task, so it adds
+only the words that say what it does:
+
+- the name of the program, without its path
+- the first two plain words after the program, such as `pr` and `create` in `gh pr create`
+- the names of long options, such as `--body-file`
+
+A plain word contains only lower-case letters from `a` to `z` and hyphens, and does not start with a
+hyphen. Short options and all other words are left out.
+
+The hook finds these words in four steps:
+
+1. It joins a line that ends in `\` to the next line. A `\` at the end of a comment joins nothing.
+2. It removes the body of every heredoc. If the closing delimiter is missing, the text stays.
+3. It splits the command at `;`, `|`, `&`, newlines, parentheses and backticks, so that each command
+   in a chain adds its own words. Quoted arguments and comments are split in the same way.
+4. In each part, it skips variables set at the start, such as `LORE_TRACE=0`, when their names are
+   in upper case. It then drops the part if the program is `cd`.
+
+For example, `cd /srv/app && gh pr create --draft --body-file /tmp/notes.md` adds "gh", "pr",
+"create", "draft", "body" and "file". [Term cleaning](#term-cleaning) then discards "gh" and "pr"
+because they are too short.
 
 ### Transcript Tail
 
 If the hook input includes a `transcript_path`, the hook reads the last 32 KB of the file. It then
-finds the most recent user message in the JSONL stream, and extracts up to 200 bytes of content.
-These words are added to the term pool as additional context.
+finds the most recent user message in the JSONL stream, and extracts up to 200 bytes of content. The
+words in it are added to the term pool as additional context.
+
+A slash command adds only the text typed after it. For example, `/review error handling` adds
+"error" and "handling".
+
+Claude Code also writes messages of its own into the transcript, such as the notice that a
+background task has finished. If the most recent message starts with one of these markers, the
+transcript adds no words:
+
+- `<task-notification`
+- `<local-command`
+- `<system-reminder`
+- `Another Claude session`
+- `[Image:`
 
 The transcript path must resolve under `$HOME`; paths outside the home directory are skipped without
 a warning.
@@ -375,17 +409,18 @@ containing "validate" in its body would match.
 **Query extraction:**
 
 1. No `file_path` → no language anchor from extension
-2. Bash tool → reads `description` field: "Create PR with body file for the feature branch"
-3. No language inferred (no `cargo`, `npm`, `pip` in the text)
+2. No language inferred (no `cargo`, `npm`, `pip` in the text)
+3. Terms from command: "gh", "pr", "create", "title", "body", "file"
 4. Terms from description: "create", "pr", "with", "body", "file", "for", "the", "feature", "branch"
 
 **Term cleaning:**
 
-- "pr" → discarded (two characters)
+- "gh", "pr" → discarded (two characters)
 - "with", "for", "the" → discarded (stop words)
-- Surviving terms: "create", "body", "file", "feature", "branch"
+- "create", "body", "file" from the description → discarded (duplicates)
+- Surviving terms: "create", "title", "body", "file", "feature", "branch"
 
-**Query assembly:** `create OR body OR file OR feature OR branch`
+**Query assembly:** `create OR title OR body OR file OR feature OR branch`
 
 **FTS5 search:** Matches the "GitHub Pull Requests" section of `agents/unattended-work.md`, which
 contains "creating PRs," "body," and "file" in its body text. Porter stemming maps "create" to the

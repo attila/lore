@@ -8,4 +8,4 @@ docs/embedding-servers.md 850
 docs/hook-pipeline-reference.md 3300
 docs/pattern-authoring-guide.md 6300
 docs/release-process.md 2600
-docs/search-mechanics.md 2950
+docs/search-mechanics.md 3250

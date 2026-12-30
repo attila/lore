@@ -165,8 +165,135 @@ fn extend_unique(out: &mut Vec<String>, incoming: Vec<String>) {
     }
 }
 
+/// The words a Bash command contributes to the query: from each simple
+/// command outside heredoc bodies, the program name, its first two plain
+/// words and the names of its long options. A `cd` contributes nothing.
+///
+/// Quotes are not honoured, so a separator inside a quoted argument also
+/// starts a new part.
+fn command_terms(command: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    // Join before looking for heredocs: a body starts after the whole
+    // continued line that opens it.
+    let joined = join_continued_lines(command);
+    for part in without_heredoc_bodies(&joined).split([';', '|', '&', '\n', '(', ')', '`']) {
+        let mut words = part
+            .split_whitespace()
+            .skip_while(|word| is_env_assignment(word));
+        let Some(program) = words.next().filter(|word| *word != "cd") else {
+            continue;
+        };
+        let name = program.rsplit_once('/').map_or(program, |(_, name)| name);
+        terms.extend(split_into_words(name));
+
+        let mut plain_words = 0;
+        for word in words {
+            if word.starts_with("--") {
+                let option = word.split_once('=').map_or(word, |(option, _)| option);
+                terms.extend(split_into_words(option));
+            } else if plain_words < 2
+                && !word.starts_with('-')
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+            {
+                terms.extend(split_into_words(word));
+                plain_words += 1;
+            }
+        }
+    }
+    terms
+}
+
+/// Join each line that ends in an odd number of backslashes to the next, with
+/// a space, unless the line ends inside a comment.
+fn join_continued_lines(command: &str) -> String {
+    let mut joined = String::with_capacity(command.len());
+    let mut quote = None;
+    let mut comment = false;
+    let mut word_start = true;
+    for line in command.split_inclusive('\n') {
+        let ended = line
+            .strip_suffix('\n')
+            .map(|text| text.strip_suffix('\r').unwrap_or(text));
+        let mut chars = ended.unwrap_or(line).chars();
+        while !comment && let Some(c) = chars.next() {
+            match (quote, c) {
+                (None | Some('"'), '\\') => {
+                    // A backslash that ends the line leaves `word_start` as
+                    // it was: the next line carries on from there.
+                    if chars.next().is_some() {
+                        word_start = false;
+                    }
+                    continue;
+                }
+                (None, '#') if word_start => comment = true,
+                (None, '\'' | '"') => quote = Some(c),
+                (Some(open), _) if c == open => quote = None,
+                _ => {}
+            }
+            // A backtick is left out so that the line after an inline
+            // `# note` in backticks is still joined.
+            word_start = quote.is_none() && (c.is_whitespace() || ";|&()<>".contains(c));
+        }
+
+        let head = ended.and_then(|text| text.strip_suffix('\\'));
+        // An even number of backslashes before the last one makes it odd.
+        let continued = head.filter(|head| {
+            !comment && (head.len() - head.trim_end_matches('\\').len()).is_multiple_of(2)
+        });
+        if let Some(head) = continued {
+            joined.push_str(head);
+            joined.push(' ');
+        } else {
+            joined.push_str(line);
+            // Keep `quote`: a quoted argument can span lines, and a `#` in its
+            // later lines starts no comment.
+            (comment, word_start) = (false, true);
+        }
+    }
+    joined
+}
+
+/// Drop the body and closing line of every heredoc in `command`, taking the
+/// heredocs a line opens in order. One whose delimiter line never comes is
+/// passed over.
+fn without_heredoc_bodies(command: &str) -> String {
+    let lines: Vec<&str> = command.lines().collect();
+    let mut kept = Vec::new();
+    let mut rest = lines.as_slice();
+    while let Some((&line, after)) = rest.split_first() {
+        kept.push(line);
+        rest = after;
+        for delimiter in heredoc_delimiters(line) {
+            if let Some(end) = rest.iter().position(|body| body.trim() == delimiter) {
+                rest = &rest[end + 1..];
+            }
+        }
+    }
+    kept.join("\n")
+}
+
+/// The delimiters of the heredocs `line` opens: after each `<<` or `<<-`,
+/// the text up to the closing quote, or unquoted up to white space or a shell
+/// metacharacter. The here-string operator `<<<` opens none.
+fn heredoc_delimiters(line: &str) -> impl Iterator<Item = &str> {
+    line.split("<<").skip(1).filter_map(|after| {
+        let word = after.strip_prefix('-').unwrap_or(after).trim_start();
+        let delimiter = match word.chars().next()? {
+            quote @ ('\'' | '"') => word.strip_prefix(quote)?.split_once(quote)?.0,
+            _ => word
+                .strip_prefix('\\')
+                .unwrap_or(word)
+                .split(|c: char| c.is_whitespace() || ";|&<>()".contains(c))
+                .next()?,
+        };
+        // Keep the filter: `<<<` leaves an empty delimiter, which would
+        // match the next blank line.
+        Some(delimiter).filter(|delimiter| !delimiter.is_empty())
+    })
+}
+
 /// Harvest raw term candidates from the context's file path, Bash
-/// description/command, and transcript-tail snippet. The result still
+/// command and description, and transcript-tail snippet. The result still
 /// contains stop words, hex-like fragments, and duplicates — call
 /// [`clean_terms`] before assembling a query.
 fn harvest_terms(ctx: &CallContext) -> Vec<String> {
@@ -177,11 +304,10 @@ fn harvest_terms(ctx: &CallContext) -> Vec<String> {
     }
 
     if ctx.tool_name.as_deref() == Some(TOOL_BASH) {
-        // Mirror `infer_languages`: harvest terms from both sources so
-        // a description-supplied filename or feature word enriches the
-        // query alongside the command's literal tokens.
+        // The description goes in whole, alongside the words picked from
+        // the command.
         if let Some(command) = ctx.command.as_deref() {
-            terms.extend(split_into_words(command));
+            terms.extend(command_terms(command));
         }
         if let Some(description) = ctx.description.as_deref() {
             terms.extend(split_into_words(description));
@@ -580,6 +706,270 @@ mod tests {
             query.contains("login") || query.contains("debug"),
             "should harvest other terms from the transcript tail: {query}"
         );
+    }
+
+    // -- command words -------------------------------------------------------
+
+    fn bash_terms(command: &str) -> Vec<String> {
+        harvest_terms(&CallContext {
+            tool_name: Some("Bash".to_string()),
+            command: Some(command.to_string()),
+            ..CallContext::empty()
+        })
+    }
+
+    #[test]
+    fn command_words_are_program_and_two_subcommands() {
+        assert_eq!(bash_terms("gh pr create draft now"), ["gh", "pr", "create"]);
+    }
+
+    #[test]
+    fn command_words_come_from_every_part_of_a_chain() {
+        assert_eq!(
+            bash_terms("cargo build && git push; ls | wc (sort) & echo `date`\nmake"),
+            [
+                "cargo", "build", "git", "push", "ls", "wc", "sort", "echo", "date", "make"
+            ]
+        );
+    }
+
+    #[test]
+    fn command_words_drop_the_path_before_the_program() {
+        assert_eq!(bash_terms("/opt/tools/bin/deploy"), ["deploy"]);
+    }
+
+    #[test]
+    fn command_words_skip_leading_settings() {
+        assert_eq!(
+            bash_terms("RUST_LOG=debug HOME=/srv/x cargo test"),
+            ["cargo", "test"]
+        );
+    }
+
+    #[test]
+    fn command_words_leave_out_cd() {
+        assert_eq!(bash_terms("cd /srv/app && git status"), ["git", "status"]);
+        assert_eq!(bash_terms("A=b cd somewhere"), [] as [String; 0]);
+    }
+
+    #[test]
+    fn command_words_keep_long_option_names() {
+        assert_eq!(
+            bash_terms("gh pr create --draft --body-file=/tmp/notes.md --label bug"),
+            ["gh", "pr", "create", "draft", "body", "file", "label"]
+        );
+    }
+
+    #[test]
+    fn command_words_pass_over_short_options_and_values() {
+        assert_eq!(
+            bash_terms("tool -v src/main.rs Value v2 first -x second third"),
+            ["tool", "first", "second"]
+        );
+    }
+
+    #[test]
+    fn command_words_drop_heredoc_bodies() {
+        for opening in ["<<EOF", "<<-EOF", "<< 'EOF'", "<<\"EOF\"", "<<\\EOF"] {
+            let command = format!("cat {opening}\nsecret body\n\tEOF\ngit push");
+            assert_eq!(bash_terms(&command), ["cat", "git", "push"], "{opening}");
+        }
+    }
+
+    #[test]
+    fn command_words_keep_lines_when_no_delimiter_line_comes() {
+        assert_eq!(
+            bash_terms("echo $((1 << 2))\ngit push"),
+            ["echo", "git", "push"]
+        );
+        assert_eq!(bash_terms("cat <<EOF\ngit push"), ["cat", "git", "push"]);
+        assert_eq!(
+            bash_terms("echo $((1 << 2))\ncat <<EOF\nbody\nEOF\nmake"),
+            ["echo", "cat", "make"]
+        );
+    }
+
+    #[test]
+    fn command_words_drop_every_heredoc_body() {
+        let cases: [(&str, &[&str]); 6] = [
+            (
+                "cat <<A <<B\nsecret body\nA\nhidden text\nB\ngit push",
+                &["cat", "git", "push"],
+            ),
+            (
+                "x=$((1<<2)); cat <<EOF\nsecret body\nEOF\ngit push",
+                &["x", "cat", "git", "push"],
+            ),
+            (
+                "echo \"a << b\" && cat <<EOF\nsecret body\nEOF\ngit push",
+                &["echo", "cat", "git", "push"],
+            ),
+            (
+                "cat <<'END.TXT'\nsecret body\nEND.TXT\ngit push",
+                &["cat", "git", "push"],
+            ),
+            (
+                "cat <<EOF|wc\nsecret body\nEOF\ngit push",
+                &["cat", "wc", "git", "push"],
+            ),
+            (
+                "cat <<<x <<EOF\nsecret body\nEOF\ngit push",
+                &["cat", "git", "push"],
+            ),
+        ];
+        for (command, expected) in cases {
+            assert_eq!(bash_terms(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn command_words_split_at_each_separator() {
+        for separator in [";", "|", "&", "\n", "(", ")", "`"] {
+            let command = format!("ls a b{separator}wc c");
+            assert_eq!(
+                bash_terms(&command),
+                ["ls", "a", "b", "wc", "c"],
+                "{separator:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_words_read_a_continued_line_as_one_command() {
+        for newline in ["\n", "\r\n"] {
+            let command = [
+                "gh pr create \\",
+                "  --body-file=/tmp/notes.md \\",
+                "  --color=always",
+                "git push",
+            ]
+            .join(newline);
+            assert_eq!(
+                bash_terms(&command),
+                ["gh", "pr", "create", "body", "file", "color", "git", "push"],
+                "{newline:?}"
+            );
+        }
+        assert_eq!(
+            bash_terms("cat <<EOF \\\n  | kubectl apply -f -\nsecret body\nEOF\ngit push"),
+            ["cat", "kubectl", "apply", "git", "push"]
+        );
+    }
+
+    #[test]
+    fn command_words_do_not_continue_a_comment_or_an_escaped_backslash() {
+        let cases: [(&str, &[&str]); 9] = [
+            (
+                "ls \\\n# see \\\ncargo test",
+                &["ls", "see", "cargo", "test"],
+            ),
+            (
+                "echo one\n# see \\\ncargo test",
+                &["echo", "one", "see", "cargo", "test"],
+            ),
+            (
+                "echo don\\'t # see \\\ncargo test",
+                &["echo", "see", "cargo", "test"],
+            ),
+            (
+                "echo 'a\\' # see \\\ncargo test",
+                &["echo", "see", "cargo", "test"],
+            ),
+            (
+                "# copy the files from C:\\data\\\ncargo test",
+                &["copy", "the", "cargo", "test"],
+            ),
+            ("ls # see C:\\\ncargo test", &["ls", "see", "cargo", "test"]),
+            (
+                "echo first second\\\\\ncargo test",
+                &["echo", "first", "cargo", "test"],
+            ),
+            ("(ls)# see \\\ncargo test", &["ls", "see", "cargo", "test"]),
+            (
+                "echo \"one\ntwo\" # see \\\ncargo test",
+                &["echo", "two", "see", "cargo", "test"],
+            ),
+        ];
+        for (command, expected) in cases {
+            for command in [command.to_string(), command.replace('\n', "\r\n")] {
+                assert_eq!(bash_terms(&command), expected, "{command:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn command_words_continue_a_line_whose_hash_starts_no_comment() {
+        // `/x/alone` gives "alone" only when its line is read as a command of
+        // its own, so it has to stay the first word of that line.
+        let cases: [(&str, &[&str]); 11] = [
+            (
+                "# step\ngh pr create \\\n/x/alone --draft",
+                &["step", "gh", "pr", "create", "draft"],
+            ),
+            (
+                "echo \\;# one \\\n/x/alone --draft",
+                &["echo", "one", "draft"],
+            ),
+            (
+                "gh pr create --body \"One\n\nFixes #12\" \\\n/x/alone --draft",
+                &["gh", "pr", "create", "body", "fixes", "draft"],
+            ),
+            (
+                "echo \"a\\\" # b\" \\\n/x/alone --draft",
+                &["echo", "draft"],
+            ),
+            (
+                "gh pr create --title \"Fix #12\" \\\n/x/alone --draft",
+                &["gh", "pr", "create", "title", "draft"],
+            ),
+            (
+                "gh pr create --title \"Fix # 12\" \\\n/x/alone --draft",
+                &["gh", "pr", "create", "title", "draft"],
+            ),
+            ("echo a#b \\\n/x/alone --draft", &["echo", "draft"]),
+            ("echo a\\\\\\\n/x/alone --draft", &["echo", "draft"]),
+            ("echo a\\\n#b \\\n/x/alone --draft", &["echo", "a", "draft"]),
+            ("echo \\# \\\n/x/alone --draft", &["echo", "draft"]),
+            (
+                "cat <<EOF `# note` \\\n| wc\nbody\nEOF\nmake",
+                &["cat", "note", "wc", "make"],
+            ),
+        ];
+        for (command, expected) in cases {
+            for command in [command.to_string(), command.replace('\n', "\r\n")] {
+                assert_eq!(bash_terms(&command), expected, "{command:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn command_words_do_not_treat_a_here_string_as_a_heredoc() {
+        assert_eq!(
+            bash_terms("grep <<<word\ngit status\n\n<word\nmake"),
+            ["grep", "git", "status", "word", "make"]
+        );
+    }
+
+    #[test]
+    fn description_is_kept_in_full_after_the_command_words() {
+        let ctx = CallContext {
+            tool_name: Some("Bash".to_string()),
+            command: Some("cat src/main.rs".to_string()),
+            description: Some("Read src/main.rs".to_string()),
+            ..CallContext::empty()
+        };
+        assert_eq!(harvest_terms(&ctx), ["cat", "read", "src", "main", "rs"]);
+    }
+
+    #[test]
+    fn language_still_comes_from_a_word_the_rule_leaves_out() {
+        let ctx = CallContext {
+            tool_name: Some("Bash".to_string()),
+            command: Some("tool one two cargo".to_string()),
+            ..CallContext::empty()
+        };
+        assert_eq!(infer_languages(&ctx), ["rust"]);
+        assert_eq!(harvest_terms(&ctx), ["tool", "one", "two"]);
     }
 
     // -- split_camel_case ----------------------------------------------------
