@@ -118,20 +118,19 @@ covers the essentials; see [Search Mechanics Reference](search-mechanics.md) for
 
 When an agent uses a tool, the hook extracts search terms from its input:
 
-| Signal          | Source                              | Example                                                                                 |
-| --------------- | ----------------------------------- | --------------------------------------------------------------------------------------- |
-| File extension  | `file_path` in Edit/Write           | `.rs` → language anchor "rust"                                                          |
-| Filename terms  | `file_path` basename                | `validate_email.rs` → "validate", "email"                                               |
-| Bash call       | `command` and `description` fields  | `cargo clippy` → language "rust", "cargo" and "clippy", plus terms from the description |
-| Transcript tail | Last user message (up to 200 bytes) | Additional context terms                                                                |
+| Signal          | Source                              | Example                                             |
+| --------------- | ----------------------------------- | --------------------------------------------------- |
+| File extension  | `file_path` in Edit/Write           | `.rs` → language anchor "rust"                      |
+| Filename terms  | `file_path` basename                | `validate_email.rs` → "validate", "email"           |
+| Bash command    | `command` and `description` fields  | `cargo clippy` → language "rust", "cargo", "clippy" |
+| Transcript tail | Last user message (up to 200 bytes) | Additional context terms                            |
 
-The description goes into the query in full. A command contributes only the words that say what it
-does: program names, the first two plain words after each and long option names. A file name or
-value inside a command therefore seldom finds your pattern, unless the description mentions it. See
-[Words from a Shell Command](hook-pipeline-reference.md#words-from-a-shell-command) for the exact
-rule.
+A command adds only [selected words](search-mechanics.md#bash-signals): program names, the first two
+plain words after each and long option names. The description adds every word. In patterns about
+commands, name the subcommands and long options, because short names such as `gh` and `pr` are
+dropped. A file name inside a command seldom surfaces a pattern.
 
-These terms are assembled into an FTS5 query. When a language is detected, the query takes the form
+The terms are assembled into an FTS5 query. When a language is detected, the query takes the form
 `rust AND (validate OR email)`. When multiple languages are inferred from shared signals (e.g.
 `npm test` infers both JavaScript and TypeScript), they OR-join inside parentheses:
 `(javascript OR typescript) AND (terms)`. When no language is detected, terms are joined with `OR`.
@@ -784,14 +783,12 @@ A pattern whose key concept is invisible to search because critical terms are st
 short.
 
 **Example:** A pattern about `just ci` where `just` is a stop word and `ci` is only two characters.
-When an agent runs `just ci`, the hook extracts zero queryable terms, and no search occurs for that
-tool call.
+When an agent runs `just ci`, the command adds no search terms.
 
-**What helps:** Include terms that surface the pattern through adjacent queries. "Quality gate,"
-"continuous integration," and "pre-commit check" give the search engine vocabulary to find the
-pattern. It surfaces when the agent edits a file, runs a related command, or when the user's message
-provides context. The pattern does not surface specifically during a `just ci` invocation (that is a
-pipeline limitation), but it surfaces during the surrounding workflow.
+**What helps:** Include terms that surface the pattern through adjacent queries, such as "quality
+gate," "continuous integration," and "pre-commit check." They can match the `description` of the
+call, a related command or the user's message. The command `just ci` alone does not surface the
+pattern (that is a pipeline limitation).
 
 ### The Kitchen Sink File
 

@@ -145,9 +145,9 @@ A future agent integration writes its own adapter (mapping its native event form
 ### Eager transcript-tail read
 
 `HookInput::to_call_context()` reads the transcript tail up front. When `transcript_path` is present
-and validates against `$HOME`, the adapter reads up to the documented byte cap and stores the result
-on the `CallContext`. The engine's `extract_query` then reads `cc.transcript_tail` directly without
-touching the filesystem.
+and validates against `$HOME`, the adapter reads the last 32 KB. It stores the text of the last user
+message on the `CallContext`. The engine's `extract_query` then reads `cc.transcript_tail` directly
+without touching the filesystem.
 
 The `skip_agent` short-circuit for Explore and Plan subagents runs _before_ `to_call_context`, so
 read-only subagents bypass the transcript read entirely. The eager read only fires on tool calls
@@ -312,43 +312,19 @@ byte-for-byte identical to what the runtime hook would synthesise for the same t
 
 The hook reads different signals depending on the tool type:
 
-| Tool        | Primary signal                              | Language detection                                  | Additional signals |
-| ----------- | ------------------------------------------- | --------------------------------------------------- | ------------------ |
-| Edit, Write | `file_path` → extension + filename terms    | From file extension                                 | Transcript tail    |
-| Bash        | Selected `command` words plus `description` | From the full text of both fields (cargo, npm, pip) | Transcript tail    |
-| Read        | `file_path`                                 | From file extension                                 | Transcript tail    |
+| Tool        | Primary signal                           | Language detection                 | Additional signals |
+| ----------- | ---------------------------------------- | ---------------------------------- | ------------------ |
+| Edit, Write | `file_path` → extension + filename terms | From file extension                | Transcript tail    |
+| Bash        | `description` + selected `command` words | From both fields (cargo, npm, pip) | Transcript tail    |
+| Read        | `file_path`                              | From file extension                | Transcript tail    |
 
-The transcript tail (last user message, up to 200 bytes) provides supplementary context. It helps
-when the tool input alone does not produce enough terms, for example when a Bash command contains
-only short or stop-word terms.
+The [transcript tail](search-mechanics.md#transcript-tail) (last user message, up to 200 bytes)
+provides supplementary context. It helps when the tool input alone does not produce enough terms,
+for example when a Bash command contains only short or stop-word terms.
 
-Some messages in the transcript come from Claude Code rather than from you, such as the notice that
-a background task has finished. Their words say nothing about the work in hand, so they are left
-out. This covers messages that start, leading space aside, with `<task-notification`,
-`<local-command`, `<system-reminder`, `Another Claude session` or `[Image:`. The hook does not look
-for an earlier message instead.
-
-A slash command contributes only the text you typed after it. For example, `/review error handling`
-gives "error" and "handling".
-
-### Words from a Shell Command
-
-A command often names folders, files and values that say little about the task. The hook therefore
-takes only the words that say what the command does:
-
-1. A line continued with `\` is joined to the next one, unless it ends in a comment.
-2. Heredoc bodies are left out. When the closing delimiter line is missing, the text is kept.
-3. The rest is split into parts at `;`, `|`, `&`, newlines, parentheses and backticks. Quotes are
-   not honoured, so a separator inside a quoted argument also starts a new part.
-4. In each part, leading upper-case `KEY=value` settings are skipped. A part that then starts with
-   `cd` gives nothing.
-5. Each remaining part gives its program name without the path, its first two plain words and the
-   names of its `--options`. A plain word contains only the letters `a` to `z` and `-`, and does not
-   start with `-`.
-
-Short options and all other words are ignored. For example,
-`cd /srv/app && gh pr create --draft --body-file /tmp/notes.md` gives "gh", "pr", "create", "draft",
-"body" and "file".
+A shell command adds only [selected words](search-mechanics.md#bash-signals): program names, the
+first two plain words after each and long option names. Paths, file names with an extension and most
+values stay out of the query unless the `description` mentions them.
 
 For the full details of term extraction, cleaning, and query assembly, see the
 [Search Mechanics Reference](search-mechanics.md).
