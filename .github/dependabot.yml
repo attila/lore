@@ -1,0 +1,36 @@
+version: 2
+updates:
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: quarterly
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    allow:
+      - dependency-type: all
+    groups:
+      cargo:
+        patterns:
+          - "*"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: deps
