@@ -8,8 +8,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Without this, setup-rust-toolchain from v2 on turns linker warnings into errors.
-  CARGO_BUILD_WARNINGS: warn
   VALE_VERSION: 3.22.0
   VALE_SHA256: 52f5cd0314a1b7384cac6aa102a68193977312f6ba9c9f3ae001b5deec8e3a10
   SHELLCHECK_VERSION: 0.12.0
@@ -99,6 +97,10 @@ jobs:
           - aarch64-unknown-linux-musl
           - aarch64-apple-darwin
           - x86_64-apple-darwin
+        # Without the suffix the binary needs a newer glibc than 2.28.
+        include:
+          - target: x86_64-unknown-linux-gnu
+            glibc: .2.28
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,11 +111,14 @@ jobs:
           target: ${{ matrix.target }}
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.13.0
+          version: 0.17.1
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-zigbuild@0.25.0
-      - run: cargo zigbuild --release --target ${{ matrix.target }}
+      # Without the variable the macOS binaries need macOS 15, not 11.
+      - env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo zigbuild --release --target ${{ matrix.target }}${{ matrix.glibc }}
 
   prose:
     name: Prose
