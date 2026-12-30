@@ -186,6 +186,7 @@ qa_simulations:
   - tool_name: Bash
     tool_input:
       command: cargo deny check
+      description: Check dependency licences and advisories
 ```
 
 Use this when the automatic inference below cannot find good signals (unusual patterns, patterns
@@ -215,6 +216,9 @@ take precedence over inferred ones: add an `Edit <that-file>` call verbatim. Ver
 code blocks (e.g. `cargo deny check` in a fenced sh block) should become `Bash` calls with that
 exact command.
 
+Give each `Bash` call the `description` an agent would write. The hook searches every word of it,
+but only selected words of the command.
+
 ### Confirmation
 
 Render the constructed tool-call list as a numbered list, then present the author with the lettered
@@ -224,7 +228,7 @@ options menu following the house style defined in the "Author prompt format" sec
 >
 > 1. `Edit Cargo.toml`
 > 2. `Edit deny.toml`
-> 3. `Bash cargo deny check`
+> 3. `Bash cargo deny check` (description: "Check dependency licences and advisories")
 
 ```
 Options:
@@ -250,10 +254,10 @@ prints the resulting FTS5 query to stdout (or emits nothing if no terms survive 
 each non-empty stdout line as one candidate query.
 
 **Empty stdout is diagnostic, not an error.** It means the hook would not inject any pattern context
-for that tool call at all: discoverability via that route is structurally zero. Examples:
-`Bash just ci` (`just` is a stop-word, `ci` is < 3 chars) or `Bash gh pr view` (similarly stripped).
-If any of your inferred tool calls return empty, record the fact and move on. The remaining
-non-empty queries form the candidate set.
+for that tool call at all: discoverability via that route is structurally zero. Example:
+`Bash just ci` without a description (`just` is a stop-word, `ci` is < 3 chars). If any of your
+inferred tool calls return empty, record the fact and move on. The remaining non-empty queries form
+the candidate set.
 
 ### Degenerate case: zero candidate queries
 

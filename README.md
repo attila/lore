@@ -258,14 +258,14 @@ Always use Result<T, E> for fallible operations...
 - [dprint](https://dprint.dev/install/): formatter
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny): dependency auditor
 - [git-cliff](https://git-cliff.org): changelog generator
-- [actionlint](https://github.com/rhysd/actionlint) and [ShellCheck](https://www.shellcheck.net):
-  linters
+- [actionlint](https://github.com/rhysd/actionlint), [ShellCheck](https://www.shellcheck.net) and
+  [Vale](https://vale.sh): linters
 
 ### Commands
 
 ```sh
 just setup    # configure git hooks (run once after clone)
-just ci       # run the full quality gate pipeline
+just ci       # run the full pipeline
 ```
 
 | Command           | What it does                 |

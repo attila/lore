@@ -383,9 +383,9 @@ Two solution documents cover gotchas the release pipeline encountered. If a futu
 the same surface (locally or in CI), start here:
 
 - [`solutions/build-errors/sqlite-vec-musl-cross-compile-u_int8_t-typedef-2026-05-01.md`](solutions/build-errors/sqlite-vec-musl-cross-compile-u_int8_t-typedef-2026-05-01.md):
-  sqlite-vec 0.1.7 fails on `x86_64-unknown-linux-musl` because of BSD-style typedefs absent from
-  musl libc. Workaround is encoded in `.cargo/config.toml [env]` and applies automatically; the
-  document explains the why and the drop condition.
+  sqlite-vec 0.1 fails on `x86_64-unknown-linux-musl` because of BSD-style typedefs absent from musl
+  libc. Workaround is encoded in `.cargo/config.toml [env]` and applies automatically; the document
+  explains the why and the drop condition.
 - [`solutions/build-errors/taiki-e-install-action-no-zig-tool-2026-05-01.md`](solutions/build-errors/taiki-e-install-action-no-zig-tool-2026-05-01.md):
   `taiki-e/install-action` does not ship `zig` itself; install via `mlugg/setup-zig`. Already
   applied in `release.yml` and `ci.yml`; the document explains the failure mode if anyone tries to

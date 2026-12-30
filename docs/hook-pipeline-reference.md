@@ -318,13 +318,13 @@ The hook reads different signals depending on the tool type:
 | Bash        | `description` + selected `command` words | From both fields (cargo, npm, pip) | Transcript tail    |
 | Read        | `file_path`                              | From file extension                | Transcript tail    |
 
-The [transcript tail](search-mechanics.md#transcript-tail) (last user message, up to 200 bytes)
-provides supplementary context. It helps when the tool input alone does not produce enough terms,
-for example when a Bash command contains only short or stop-word terms.
-
 A shell command adds only [selected words](search-mechanics.md#bash-signals): program names, the
 first two plain words after each and long option names. Paths, file names with an extension and most
 values stay out of the query unless the `description` mentions them.
+
+The [transcript tail](search-mechanics.md#transcript-tail) (last user message, up to 200 bytes)
+provides supplementary context. It helps when the tool input alone does not produce enough terms,
+for example when a Bash command contains only short or stop-word terms.
 
 For the full details of term extraction, cleaning, and query assembly, see the
 [Search Mechanics Reference](search-mechanics.md).
