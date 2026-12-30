@@ -469,7 +469,10 @@ mod tests {
     #[test]
     fn cargo_toml_marker_is_case_sensitive() {
         assert_eq!(languages_for_marker_filename("Cargo.toml"), vec!["rust"]);
-        assert!(languages_for_marker_filename("cargo.toml").is_empty());
+        assert_eq!(
+            languages_for_marker_filename("cargo.toml"),
+            [] as [String; 0]
+        );
     }
 
     #[test]
@@ -485,14 +488,17 @@ mod tests {
 
     #[test]
     fn unknown_extension_returns_empty() {
-        assert!(languages_for_extension("txt").is_empty());
+        assert_eq!(languages_for_extension("txt"), [] as [String; 0]);
     }
 
     #[test]
     fn unknown_command_keyword_returns_empty() {
         // `nosuchcmd` is a synthetic canary: no LANGUAGES entry registers
         // it. (The original canary `bundle` is now a Ruby command keyword.)
-        assert!(languages_for_command_keyword("nosuchcmd").is_empty());
+        assert_eq!(
+            languages_for_command_keyword("nosuchcmd"),
+            [] as [String; 0]
+        );
     }
 
     #[test]

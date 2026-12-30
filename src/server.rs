@@ -1021,8 +1021,7 @@ fn handle_add(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) -> Js
     let tags: Vec<&str> = args
         .get("tags")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|arr| arr.iter().filter_map(Value::as_str).collect());
 
     if let Some(err) = check_tags_limit(req, args) {
         return err;
@@ -1109,8 +1108,7 @@ fn handle_update(req: &JsonRpcRequest, ctx: &ServerContext<'_>, args: &Value) ->
     // where an agent rewrites the body without re-supplying `tags`.
     let tags_owned: Option<Vec<&str>> = args.get("tags").map(|val| {
         val.as_array()
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default()
+            .map_or_default(|arr| arr.iter().filter_map(Value::as_str).collect())
     });
 
     if let Some(err) = check_tags_limit(req, args) {

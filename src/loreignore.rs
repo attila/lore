@@ -202,7 +202,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let loaded = load(dir.path());
         assert!(loaded.matcher.is_none());
-        assert!(loaded.hash.is_empty());
+        assert_eq!(loaded.hash, "");
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
         assert!(loaded.matcher.is_none());
         // Hash is non-empty because the file exists and is within the size
         // limit, even though no patterns are effective.
-        assert!(!loaded.hash.is_empty());
+        assert_ne!(loaded.hash, "");
     }
 
     #[test]
@@ -267,7 +267,7 @@ mod tests {
         write_loreignore(dir.path(), &oversized);
         let loaded = load(dir.path());
         assert!(loaded.matcher.is_none());
-        assert!(loaded.hash.is_empty());
+        assert_eq!(loaded.hash, "");
     }
 
     #[test]
@@ -314,7 +314,7 @@ mod tests {
         write_loreignore(dir.path(), "README.md\nLICENSE\n");
         let h2 = load(dir.path()).hash;
         assert_ne!(h1, h2);
-        assert!(!h1.is_empty());
+        assert_ne!(h1, "");
     }
 
     #[test]

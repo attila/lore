@@ -1435,15 +1435,13 @@ fn store_id(config: &Config) -> String {
 /// Read record lines from the dedup file. Returns an empty set on any error
 /// (missing file, permission denied, etc.).
 pub fn read_dedup(path: &Path) -> HashSet<String> {
-    std::fs::read_to_string(path)
-        .map(|contents| {
-            contents
-                .lines()
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    std::fs::read_to_string(path).map_or_default(|contents| {
+        contents
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()
+    })
 }
 
 /// Append record lines to the dedup file (one per line).
@@ -1659,10 +1657,9 @@ fn last_user_message(path: &Path) -> Option<String> {
 
     // If we seeked into the middle, discard the first partial JSONL line.
     let contents = if file_len > TRANSCRIPT_TAIL_BYTES {
-        match contents.find('\n') {
-            Some(pos) => &contents[pos + 1..],
-            None => return None, // entire buffer is one partial line
-        }
+        // No newline: the entire buffer is one partial line.
+        let pos = contents.find('\n')?;
+        &contents[pos + 1..]
     } else {
         &contents
     };
@@ -2247,7 +2244,7 @@ mod tests {
             Some(r#"{"tools":["Bash"]}"#),
         )];
         assert_eq!(dedup_ids(&path, "s", &chunks), ["p1"]);
-        assert!(dedup_ids(&path, "s", &chunks).is_empty());
+        assert_eq!(dedup_ids(&path, "s", &chunks), [] as [String; 0]);
         reset_dedup(&path).unwrap();
         assert_eq!(dedup_ids(&path, "s", &chunks), ["p1"]);
     }
@@ -2270,8 +2267,8 @@ mod tests {
         let chunks = [make_non_universal_chunk("c1", "c.md")];
         assert_eq!(dedup_ids(&path, "store-a", &chunks), ["c1"]);
         assert_eq!(dedup_ids(&path, "store-b", &chunks), ["c1"]);
-        assert!(dedup_ids(&path, "store-a", &chunks).is_empty());
-        assert!(dedup_ids(&path, "store-b", &chunks).is_empty());
+        assert_eq!(dedup_ids(&path, "store-a", &chunks), [] as [String; 0]);
+        assert_eq!(dedup_ids(&path, "store-b", &chunks), [] as [String; 0]);
     }
 
     #[test]
@@ -2675,14 +2672,14 @@ mod tests {
         let query = [1.0_f32, 0.0, 0.0];
 
         let strict = gate_search(0.0, None, 3.0, None);
-        assert!(
+        assert_eq!(
             passed_ids(&apply_relevance_gate(
                 &db,
                 &strict,
                 Some(&query),
                 vec![r.clone()]
-            ))
-            .is_empty()
+            )),
+            [] as [&str; 0]
         );
 
         let overridden = gate_search(0.0, None, 3.0, Some(8.0));
@@ -2973,7 +2970,7 @@ mod tests {
     #[test]
     fn format_imperative_empty_results() {
         let formatted = format_imperative(&[]);
-        assert!(formatted.is_empty());
+        assert_eq!(formatted, "");
     }
 
     // -- transcript_path ---------------------------------------------------

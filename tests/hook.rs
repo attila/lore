@@ -958,8 +958,8 @@ fn hook_pretooluse_same_chunk_injects_under_each_database_in_one_session() {
         first_a, first_b,
         "the same chunk must inject under the second database"
     );
-    assert!(run(&configs[0], edit.clone()).is_empty());
-    assert!(run(&configs[1], edit).is_empty());
+    assert_eq!(run(&configs[0], edit.clone()), "");
+    assert_eq!(run(&configs[1], edit), "");
 
     let _ = fs::remove_file(lore::hook::dedup_file_path(&session_id));
 }
@@ -1518,7 +1518,7 @@ fn hook_session_start_truncates_pinned_section_at_render_budget() {
         "expected truncation marker once cumulative body crossed 32 KB; \
          got {} bytes of additionalContext starting {:?}",
         ctx.len(),
-        &ctx.chars().take(200).collect::<String>(),
+        ctx.chars().take(200).collect::<String>(),
     );
     // The pinned section header is still present — we don't collapse the
     // section, we truncate inside it.

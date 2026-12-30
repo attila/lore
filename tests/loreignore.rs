@@ -124,7 +124,7 @@ fn add_loreignore_after_initial_ingest_removes_readme_chunks() {
     git_commit_all(dir, "add loreignore");
 
     let result = ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
     let files = db.source_files().unwrap();
     assert_eq!(
         files,
@@ -154,7 +154,7 @@ fn modifying_loreignore_to_exclude_more_removes_additional_files() {
     git_commit_all(dir, "exclude go");
 
     let result = ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
     assert_eq!(db.source_files().unwrap(), vec!["rust.md".to_string()]);
 }
 
@@ -175,7 +175,7 @@ fn deleting_loreignore_keeps_existing_indexed_files() {
     git_commit_all(dir, "remove loreignore");
 
     let result = ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
     // rust.md remains indexed. There's no drafts/ directory in this test,
     // so the cumulative reconciliation pass has nothing extra to add.
     // (See `deleting_loreignore_re_indexes_previously_excluded_files` for
@@ -203,7 +203,7 @@ fn loreignore_excluding_all_markdown_yields_empty_index() {
         messages.borrow_mut().push(m.to_string());
     });
 
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
     assert_eq!(db.stats().unwrap().sources, 0);
     let captured = messages.borrow();
     assert!(
@@ -228,7 +228,7 @@ fn negation_pattern_un_ignores_specific_file_in_search() {
     let db = memory_db();
     let embedder = FakeEmbedder::new();
     let result = ingest::full_ingest(&db, &embedder, dir, "heading", &|_| {});
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
 
     let files = db.source_files().unwrap();
     assert_eq!(files, vec!["important.md".to_string()]);
@@ -256,7 +256,7 @@ fn compound_loreignore_edit_removes_excluded_and_re_indexes_un_ignored() {
     git_commit_all(dir, "swap exclusions");
 
     let result = ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
     // Reconciliation is cumulative: beta.md removed, gamma.md re-indexed.
     let files = db.source_files().unwrap();
     assert_eq!(
@@ -315,7 +315,7 @@ fn repository_without_loreignore_behaves_identically() {
     let embedder = FakeEmbedder::new();
     let result = ingest::full_ingest(&db, &embedder, dir, "heading", &|_| {});
 
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
     assert_eq!(result.files_processed, 2);
     assert_eq!(db.stats().unwrap().sources, 2);
 }

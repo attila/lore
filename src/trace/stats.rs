@@ -211,7 +211,7 @@ mod tests {
         let posture = CapturePosture::from_config(&cfg);
         assert!(posture.command_head_only);
         assert!(!posture.transcript_tail_included);
-        assert!(posture.warnings.is_empty());
+        assert_eq!(posture.warnings, [] as [&str; 0]);
     }
 
     #[test]

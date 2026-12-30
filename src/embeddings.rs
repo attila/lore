@@ -424,10 +424,7 @@ pub fn render_failure(err: &ProbeError) -> RenderedFailure {
     match err {
         ProbeError::RunnerFailed { body, .. } | ProbeError::InferenceError { body } => {
             let body_msg = extract_body_message(body);
-            let body_suffix = body_msg
-                .as_deref()
-                .map(|m| format!(" — {m}"))
-                .unwrap_or_default();
+            let body_suffix = body_msg.as_deref().map_or_default(|m| format!(" — {m}"));
             RenderedFailure {
                 short_reason: "inference error".to_string(),
                 status_line: format!("inference failed{body_suffix}"),
@@ -500,8 +497,7 @@ pub fn classify_embed_response(
     let body = resp
         .body_mut()
         .read_to_vec()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
 
     if (200..300).contains(&status) {
         Ok(body)
