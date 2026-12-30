@@ -19,6 +19,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Without this, setup-rust-toolchain from v2 on turns linker warnings into errors.
+  CARGO_BUILD_WARNINGS: warn
   VALE_VERSION: 3.22.0
   VALE_SHA256: 52f5cd0314a1b7384cac6aa102a68193977312f6ba9c9f3ae001b5deec8e3a10
   SHELLCHECK_VERSION: 0.12.0
