@@ -10,6 +10,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Without this, setup-rust-toolchain from v2 on turns new warnings into errors.
+  CARGO_BUILD_WARNINGS: warn
 
 permissions:
   contents: read
