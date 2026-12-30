@@ -372,8 +372,8 @@ mod tests {
         assert!(!result.ollama_running);
         assert!(!result.model_available);
         assert!(matches!(result.runtime, ProbeOutcome::NotChecked));
-        assert!(result.errors.is_empty());
-        assert!(result.actions.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
+        assert_eq!(result.actions, [] as [String; 0]);
     }
 
     /// `check_status(.., full=false)` is the default `lore status` path. It

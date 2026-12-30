@@ -1500,7 +1500,9 @@ fn vec_to_blob(v: &[f32]) -> Vec<u8> {
 
 /// Convert a little-endian byte blob back to `f32` values.
 fn blob_to_vec(blob: &[u8]) -> Vec<f32> {
-    blob.chunks_exact(4)
+    blob.as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect()
 }
@@ -2231,7 +2233,7 @@ mod tests {
         db.ensure_vector_table(4).unwrap();
 
         let counts = db.language_counts().unwrap();
-        assert!(counts.declared.is_empty());
+        assert_eq!(counts.declared, [] as [LanguageCount; 0]);
         assert_eq!(counts.undeclared, 0);
     }
 
@@ -2275,7 +2277,7 @@ mod tests {
         seed_pattern_and_chunk(&db, &make_chunk("c2", "T2", "Body two", "b.md"), None);
 
         let counts = db.language_counts().unwrap();
-        assert!(counts.declared.is_empty());
+        assert_eq!(counts.declared, [] as [LanguageCount; 0]);
         assert_eq!(counts.undeclared, 2);
     }
 
@@ -2470,7 +2472,7 @@ mod tests {
         db.ensure_vector_table(4).unwrap();
 
         let files = db.source_files().unwrap();
-        assert!(files.is_empty());
+        assert_eq!(files, [] as [String; 0]);
     }
 
     #[test]
@@ -4281,7 +4283,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(title_sources("title:Alpha"), ["a.md"]);
-        assert!(title_sources("title:Trigger").is_empty());
+        assert_eq!(title_sources("title:Trigger"), [] as [String; 0]);
         assert_eq!(title_sources("Trigger"), ["a.md", "b.md", "c.md"]);
 
         let by_heading = db.search_fts("Trigger", 10).unwrap();

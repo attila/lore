@@ -839,7 +839,7 @@ mod tests {
         let base = head_commit(dir).unwrap();
 
         let changes = diff_name_status(dir, &base).unwrap();
-        assert!(changes.is_empty());
+        assert_eq!(changes, [] as [FileChange; 0]);
     }
 
     #[test]

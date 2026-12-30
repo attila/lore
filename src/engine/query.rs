@@ -352,8 +352,7 @@ pub fn language_from_extension(path: &str) -> Vec<String> {
     Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
-        .map(languages_for_extension)
-        .unwrap_or_default()
+        .map_or_default(languages_for_extension)
 }
 
 /// Map a file path's basename to the set of languages whose
@@ -365,8 +364,7 @@ pub fn language_from_marker_filename(path: &str) -> Vec<String> {
     Path::new(path)
         .file_name()
         .and_then(|s| s.to_str())
-        .map(languages_for_marker_filename)
-        .unwrap_or_default()
+        .map_or_default(languages_for_marker_filename)
 }
 
 /// Map a file path's directory components to the set of languages whose
@@ -751,7 +749,7 @@ mod tests {
     #[test]
     fn command_words_leave_out_cd() {
         assert_eq!(bash_terms("cd /srv/app && git status"), ["git", "status"]);
-        assert!(bash_terms("A=b cd somewhere").is_empty());
+        assert_eq!(bash_terms("A=b cd somewhere"), [] as [String; 0]);
     }
 
     #[test]
@@ -1082,12 +1080,12 @@ mod tests {
 
     #[test]
     fn language_extension_unknown() {
-        assert!(language_from_extension("notes.txt").is_empty());
+        assert_eq!(language_from_extension("notes.txt"), [] as [String; 0]);
     }
 
     #[test]
     fn language_extension_no_extension_returns_empty() {
-        assert!(language_from_extension("README").is_empty());
+        assert_eq!(language_from_extension("README"), [] as [String; 0]);
     }
 
     // -- language_from_marker_filename ---------------------------------------
@@ -1109,7 +1107,10 @@ mod tests {
 
     #[test]
     fn marker_unknown_filename_returns_empty() {
-        assert!(language_from_marker_filename("src/main.rs").is_empty());
+        assert_eq!(
+            language_from_marker_filename("src/main.rs"),
+            [] as [String; 0]
+        );
     }
 
     // -- language_from_directory_hint ---------------------------------------
@@ -1131,7 +1132,10 @@ mod tests {
 
     #[test]
     fn directory_no_hint_returns_empty() {
-        assert!(language_from_directory_hint("src/lib/foo").is_empty());
+        assert_eq!(
+            language_from_directory_hint("src/lib/foo"),
+            [] as [String; 0]
+        );
     }
 
     // -- language_from_bash --------------------------------------------------
@@ -1170,7 +1174,7 @@ mod tests {
 
     #[test]
     fn bash_unknown_is_empty() {
-        assert!(language_from_bash("ls -la").is_empty());
+        assert_eq!(language_from_bash("ls -la"), [] as [String; 0]);
     }
 
     #[test]
@@ -1455,7 +1459,7 @@ mod tests {
             file_path: Some("README.md".to_string()),
             ..CallContext::empty()
         };
-        assert!(infer_languages(&ctx).is_empty());
+        assert_eq!(infer_languages(&ctx), [] as [String; 0]);
     }
 
     // -- extract_query multi-language anchor shape ---------------------------
@@ -1533,9 +1537,15 @@ mod tests {
         // existing table fires each of the four signal helpers for at
         // least one entry — proving the iteration covers all four
         // shapes uniformly.
-        assert!(!language_from_extension("a.rs").is_empty());
-        assert!(!language_from_marker_filename("Cargo.toml").is_empty());
-        assert!(!language_from_directory_hint("node_modules/x").is_empty());
-        assert!(!language_from_bash("cargo build").is_empty());
+        assert_ne!(language_from_extension("a.rs"), [] as [String; 0]);
+        assert_ne!(
+            language_from_marker_filename("Cargo.toml"),
+            [] as [String; 0]
+        );
+        assert_ne!(
+            language_from_directory_hint("node_modules/x"),
+            [] as [String; 0]
+        );
+        assert_ne!(language_from_bash("cargo build"), [] as [String; 0]);
     }
 }

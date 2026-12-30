@@ -1376,9 +1376,8 @@ pub fn ingest_single_file(
     let canonical = match file_path.canonicalize() {
         Ok(p) => p,
         Err(e) => {
-            let cwd_hint = std::env::current_dir()
-                .map(|c| format!(" (cwd: {})", c.display()))
-                .unwrap_or_default();
+            let cwd_hint =
+                std::env::current_dir().map_or_default(|c| format!(" (cwd: {})", c.display()));
             result.errors.push(format!(
                 "Cannot access {}{cwd_hint}: {e}",
                 file_path.display()
@@ -2673,7 +2672,7 @@ mod tests {
 
         assert_eq!(result.files_processed, 0);
         assert_eq!(result.chunks_created, 0);
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
     }
 
     // -- embedding identity ------------------------------------------------
@@ -2711,7 +2710,7 @@ mod tests {
             db.get_metadata("embedding_dimensions").unwrap().as_deref(),
             Some("1024")
         );
-        assert!(!ids_with_vectors(&db, &wide, "Alpha").is_empty());
+        assert_ne!(ids_with_vectors(&db, &wide, "Alpha"), [] as [String; 0]);
     }
 
     #[test]
@@ -2742,7 +2741,7 @@ mod tests {
             probe,
             embedder.embed(crate::embeddings::PROBE_TEXT).unwrap()
         );
-        assert!(!ids_with_vectors(&db, &embedder, "Alpha").is_empty());
+        assert_ne!(ids_with_vectors(&db, &embedder, "Alpha"), [] as [String; 0]);
     }
 
     #[test]
@@ -2891,7 +2890,7 @@ mod tests {
         });
 
         assert!(errors.is_empty(), "{errors:?}");
-        assert!(lines.into_inner().is_empty());
+        assert_eq!(lines.into_inner(), [] as [String; 0]);
         assert_eq!(db.chunks_without_vectors().unwrap().len(), 1);
     }
 
@@ -2941,7 +2940,7 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert!(db.chunks_without_vectors().unwrap().is_empty());
         let inputs = embedder.inputs.into_inner();
-        assert!(!inputs.is_empty());
+        assert_ne!(inputs, [] as [String; 0]);
         for input in &inputs {
             assert!(input.starts_with("Alpha Guide\n"), "{input:?}");
             assert!(!input.contains("Trigger"), "{input:?}");
@@ -4248,7 +4247,7 @@ mod tests {
             &|_| {},
         );
 
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         let second_count = db.stats().unwrap().chunks;
         assert_eq!(
             first_count, second_count,
@@ -4275,14 +4274,14 @@ mod tests {
             &|_| {},
         );
 
-        assert!(!result.errors.is_empty());
+        assert_ne!(result.errors, [] as [String; 0]);
         assert!(
             result.errors[0].contains("Unsupported extension"),
             "unexpected error: {}",
             result.errors[0]
         );
         assert_eq!(result.files_processed, 0);
-        assert!(db.source_files().unwrap().is_empty());
+        assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
     }
 
     #[test]
@@ -4302,7 +4301,7 @@ mod tests {
             &|_| {},
         );
 
-        assert!(!result.errors.is_empty());
+        assert_ne!(result.errors, [] as [String; 0]);
         assert!(result.errors[0].contains("Cannot access"));
     }
 
@@ -4328,13 +4327,13 @@ mod tests {
             &|_| {},
         );
 
-        assert!(!result.errors.is_empty());
+        assert_ne!(result.errors, [] as [String; 0]);
         assert!(
             result.errors[0].contains("escapes the knowledge directory"),
             "unexpected error: {}",
             result.errors[0]
         );
-        assert!(db.source_files().unwrap().is_empty());
+        assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
     }
 
     #[test]
@@ -4356,13 +4355,13 @@ mod tests {
             &|_| {},
         );
 
-        assert!(!result.errors.is_empty());
+        assert_ne!(result.errors, [] as [String; 0]);
         assert!(
             result.errors[0].contains(".loreignore"),
             "unexpected error: {}",
             result.errors[0]
         );
-        assert!(db.source_files().unwrap().is_empty());
+        assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
     }
 
     #[test]
@@ -4749,7 +4748,7 @@ mod tests {
         let result = full_ingest(&db, &embedder, dir, "heading", &|_| {});
 
         assert_eq!(result.mode, IngestMode::Full);
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
 
         let stored = db.get_metadata(META_LAST_COMMIT).unwrap();
         assert!(stored.is_some(), "should have stored a commit SHA");
@@ -5240,7 +5239,7 @@ mod tests {
         let db = memory_db();
         let embedder = FakeEmbedder::new();
         let result = full_ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         let initial_chunks = result.chunks_created;
 
         // Modify only alpha.
@@ -5262,7 +5261,7 @@ mod tests {
             result.files_processed, 1,
             "should only process the modified file"
         );
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
 
         // Beta chunks should still be in the database.
         let stats = db.stats().unwrap();
@@ -5313,7 +5312,7 @@ mod tests {
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
         assert!(matches!(result.mode, IngestMode::Delta { .. }));
         assert_eq!(result.files_processed, 1);
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
 
         // Alpha chunks should be gone, beta chunks should remain.
         let stats = db.stats().unwrap();
@@ -5356,7 +5355,7 @@ mod tests {
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
         assert!(matches!(result.mode, IngestMode::Delta { .. }));
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
 
         // Old source should be gone, new source should exist.
         let stats_after = db.stats().unwrap();
@@ -5480,7 +5479,7 @@ mod tests {
         let embedder = FakeEmbedder::new();
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
 
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         assert_eq!(result.files_processed, 1);
         assert_eq!(db.source_files().unwrap(), vec!["rust.md".to_string()]);
     }
@@ -5685,7 +5684,7 @@ mod tests {
         git_commit_all(dir, "exclude scratch");
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         assert_eq!(db.source_files().unwrap(), vec!["rust.md".to_string()]);
     }
 
@@ -5707,7 +5706,7 @@ mod tests {
         git_commit_all(dir, "remove loreignore");
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         assert_eq!(db.source_files().unwrap(), vec!["rust.md".to_string()]);
         assert_eq!(
             db.get_metadata(META_LOREIGNORE_HASH).unwrap(),
@@ -5760,7 +5759,7 @@ mod tests {
         git_commit_all(dir, "archive rust");
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         let files = db.source_files().unwrap();
         assert!(
             files.is_empty(),
@@ -5781,7 +5780,7 @@ mod tests {
         let embedder = FakeEmbedder::new();
         full_ingest(&db, &embedder, dir, "heading", &|_| {});
         // drafts/idea.md was never indexed.
-        assert!(db.source_files().unwrap().is_empty());
+        assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
 
         // Rename drafts/idea.md → idea.md (source was ignored, target is not).
         fs::rename(dir.join("drafts/idea.md"), dir.join("idea.md")).unwrap();
@@ -5850,7 +5849,7 @@ mod tests {
         git_commit_all(dir, "exclude scratch");
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         let new_hash = db.get_metadata(META_LOREIGNORE_HASH).unwrap();
         assert!(new_hash.is_some() && !new_hash.unwrap().is_empty());
     }
@@ -5909,7 +5908,7 @@ mod tests {
         git_commit_all(dir, "add loreignore with negation");
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         // Reconciliation must not remove important.md (whitelist).
         assert_eq!(db.source_files().unwrap(), vec!["important.md".to_string()]);
     }
@@ -5937,7 +5936,7 @@ mod tests {
         git_commit_all(dir, "modify both");
 
         let result = ingest(&db, &embedder, dir, "heading", &|_| {});
-        assert!(result.errors.is_empty());
+        assert_eq!(result.errors, [] as [String; 0]);
         assert_eq!(result.files_processed, 1, "only rust.md should process");
         // unchanged should be 1 (go.md), not deflated by the ignored scratch.md.
         if let IngestMode::Delta { unchanged } = result.mode {
@@ -6093,7 +6092,10 @@ mod tests {
         let embedder = FakeEmbedder::new();
         let result = full_ingest(&db, &embedder, dir, "heading", &|_| {});
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-        assert!(result.malformed_applies_when.is_empty());
+        assert_eq!(
+            result.malformed_applies_when,
+            [] as [MalformedPredicateEntry; 0]
+        );
 
         // Direct DB access: every chunk row carries the JSON.
         let chunk_predicates = db
@@ -6144,7 +6146,7 @@ mod tests {
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
         let chunk_predicates = db.chunk_applies_when_json_for_source("plain.md").unwrap();
-        assert!(!chunk_predicates.is_empty());
+        assert_ne!(chunk_predicates, [] as [Option<String>; 0]);
         for predicate in chunk_predicates {
             assert!(predicate.is_none(), "expected NULL applies_when_json");
         }
@@ -6179,7 +6181,7 @@ mod tests {
 
         // Both rows have NULL — pattern fires unrestricted.
         let chunk_predicates = db.chunk_applies_when_json_for_source("typo.md").unwrap();
-        assert!(!chunk_predicates.is_empty());
+        assert_ne!(chunk_predicates, [] as [Option<String>; 0]);
         for predicate in chunk_predicates {
             assert!(predicate.is_none(), "typo'd predicate must leave NULL");
         }
@@ -6431,7 +6433,7 @@ mod tests {
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
         let chunks = db.chunk_language_json_for_source("p.md").unwrap();
-        assert!(!chunks.is_empty());
+        assert_ne!(chunks, [] as [Option<String>; 0]);
         for c in &chunks {
             assert_eq!(c.as_deref(), None);
         }

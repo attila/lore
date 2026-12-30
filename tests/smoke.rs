@@ -608,7 +608,7 @@ fn hook_with_a_malformed_config_exits_zero_and_only_session_start_speaks() {
         "tool_name": "Bash",
         "tool_input": { "command": "cargo test" }
     }));
-    assert!(pre_tool_use.is_empty());
+    assert_eq!(pre_tool_use, [] as [u8; 0]);
 }
 
 #[test]

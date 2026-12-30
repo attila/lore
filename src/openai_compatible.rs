@@ -167,7 +167,7 @@ impl ServerError {
 }
 
 fn suffix(message: Option<&str>) -> String {
-    message.map(|m| format!(": {m}")).unwrap_or_default()
+    message.map_or_default(|m| format!(": {m}"))
 }
 
 impl std::fmt::Display for ServerError {
