@@ -68,13 +68,13 @@ mod tests {
     #[test]
     fn split_into_words_empty_string() {
         let words = split_into_words("");
-        assert!(words.is_empty());
+        assert_eq!(words, [] as [String; 0]);
     }
 
     #[test]
     fn split_into_words_only_separators() {
         let words = split_into_words("---///123");
-        assert!(words.is_empty());
+        assert_eq!(words, [] as [String; 0]);
     }
 
     #[test]

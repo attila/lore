@@ -1253,14 +1253,14 @@ Body text that is definitely long enough.
     #[test]
     fn frontmatter_tags_text_inside_other_value_is_not_a_tags_key() {
         let md = "---\ndescription: filter by tags: x\n---\n# x\n";
-        assert!(parse_frontmatter_tag_list(md).is_empty());
+        assert_eq!(parse_frontmatter_tag_list(md), [] as [String; 0]);
         assert!(!frontmatter_tags_unreadable(md));
     }
 
     #[test]
     fn frontmatter_subtags_key_is_not_a_tags_key() {
         let md = "---\nsubtags: [a]\n---\n# x\n";
-        assert!(parse_frontmatter_tag_list(md).is_empty());
+        assert_eq!(parse_frontmatter_tag_list(md), [] as [String; 0]);
         assert!(!frontmatter_tags_unreadable(md));
     }
 
@@ -1274,7 +1274,7 @@ Body text that is definitely long enough.
     #[test]
     fn frontmatter_unclosed_flow_tags_do_not_swallow_later_keys() {
         let md = "---\ntags: [a, b\ntitle: x\nrelated: [y]\n---\n# x\n";
-        assert!(parse_frontmatter_tag_list(md).is_empty());
+        assert_eq!(parse_frontmatter_tag_list(md), [] as [String; 0]);
         assert!(frontmatter_tags_unreadable(md));
     }
 
@@ -1318,7 +1318,7 @@ Body text that is definitely long enough.
     fn no_frontmatter_returns_empty_tags() {
         let md = "# Just a heading\n\nSome body content here that is long enough.\n";
         let tags = extract_frontmatter_tags(md);
-        assert!(tags.is_empty());
+        assert_eq!(tags, "");
     }
 
     #[test]
@@ -1376,7 +1376,7 @@ Body text that is definitely long enough.
         let md = "This file has no headings but has enough body text to make a chunk.\n";
         let chunks = chunk_by_heading(md, "plain.md");
         assert_eq!(chunks.len(), 1);
-        assert!(chunks[0].heading_path.is_empty());
+        assert_eq!(chunks[0].heading_path, "");
         assert_eq!(chunks[0].id, "plain.md:root");
     }
 
@@ -1393,7 +1393,7 @@ Body text that is definitely long enough.
         let chunks = chunk_as_document(doc_md, "plain.md");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].id, "plain.md");
-        assert!(chunks[0].heading_path.is_empty());
+        assert_eq!(chunks[0].heading_path, "");
     }
 
     #[test]
@@ -1651,7 +1651,7 @@ Body text that is definitely long enough for a chunk.
     fn frontmatter_near_miss_tags_excludes_exact_match() {
         let md = "---\ntags: [universal]\n---\n\n# Hello\nBody.\n";
         let near = frontmatter_near_miss_tags(md, "universal");
-        assert!(near.is_empty());
+        assert_eq!(near, [] as [String; 0]);
     }
 
     #[test]
@@ -1782,7 +1782,7 @@ applies_when:
 Body text long enough to chunk.
 ";
         let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedPredicateEntry; 0]);
         let aw = aw.unwrap();
         assert_eq!(
             aw.tools.as_deref(),
@@ -1804,7 +1804,7 @@ applies_when:
 Body text long enough to chunk.
 ";
         let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedPredicateEntry; 0]);
         let aw = aw.unwrap();
         assert!(aw.tools.is_none());
         assert_eq!(
@@ -1818,7 +1818,7 @@ Body text long enough to chunk.
         let md = "---\ntags: [conventions]\n---\n\n# Hello\nBody long enough.\n";
         let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
         assert!(aw.is_none());
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedPredicateEntry; 0]);
     }
 
     #[test]
@@ -1826,7 +1826,7 @@ Body text long enough to chunk.
         let md = "---\ntags: [universal]\n---\n\n# Hello\nBody long enough here.\n";
         let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
         assert!(aw.is_none());
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedPredicateEntry; 0]);
     }
 
     #[test]
@@ -1913,7 +1913,7 @@ applies_when:
 Body long enough for a chunk.
 ";
         let (aw, malformed) = parse_frontmatter_applies_when(md, "p.md");
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedPredicateEntry; 0]);
         let aw = aw.unwrap();
         assert_eq!(
             aw.bash_command_starts_with.as_deref(),
@@ -2202,7 +2202,10 @@ Another chunk under a sub-heading.
 ";
         let (chunks, advisories) = chunk_by_heading_with_advisories(md, "patterns/foo.md");
         assert!(!chunks.is_empty());
-        assert!(advisories.malformed_language.is_empty());
+        assert_eq!(
+            advisories.malformed_language,
+            [] as [MalformedLanguageEntry; 0]
+        );
         let expected = r#"["javascript","typescript"]"#;
         for c in &chunks {
             assert_eq!(c.language_json.as_deref(), Some(expected));
@@ -2214,7 +2217,10 @@ Another chunk under a sub-heading.
         let md = "---\nlanguage: rust\n---\n\nA short pattern body here.\n";
         let (chunks, advisories) = chunk_as_document_with_advisories(md, "p.md");
         assert_eq!(chunks.len(), 1);
-        assert!(advisories.malformed_language.is_empty());
+        assert_eq!(
+            advisories.malformed_language,
+            [] as [MalformedLanguageEntry; 0]
+        );
         assert_eq!(chunks[0].language_json.as_deref(), Some(r#"["rust"]"#));
     }
 
@@ -2323,7 +2329,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\nlanguage: rust\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["rust".to_string()]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2334,7 +2340,7 @@ Body text long enough to chunk through heading mode.
             langs,
             vec!["javascript".to_string(), "typescript".to_string()]
         );
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2342,7 +2348,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\nlanguage: [javascript,\n  typescript]\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["javascript", "typescript"]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2350,7 +2356,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\r\nlanguage: [javascript,\r\n  typescript]\r\ntags: [a]\r\n---\r\n# x\r\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["javascript", "typescript"]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2358,7 +2364,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\nlanguage:\n  [\n    rust,\n    \"Golang\",\n  ]\ntags: [a]\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["rust", "golang"]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2373,7 +2379,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\nlanguage:\n  - rust\n  - golang\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["rust".to_string(), "golang".to_string()]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2381,7 +2387,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\nlanguage: Rust\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["rust".to_string()]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2412,8 +2418,8 @@ Body text long enough to chunk through heading mode.
     fn parse_language_empty_flow_list() {
         let md = "---\nlanguage: []\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
-        assert!(langs.is_empty());
-        assert!(malformed.is_empty());
+        assert_eq!(langs, [] as [String; 0]);
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2425,7 +2431,7 @@ Body text long enough to chunk through heading mode.
         // frontmatter.
         let md = "---\nlanguage: \"foo,bar\"\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
-        assert!(langs.is_empty());
+        assert_eq!(langs, [] as [String; 0]);
         assert_eq!(malformed.len(), 1);
         assert_eq!(malformed[0].token, "foo,bar");
     }
@@ -2453,8 +2459,8 @@ Body text long enough to chunk through heading mode.
     fn parse_language_missing_field() {
         let md = "---\ntags: [workflow]\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
-        assert!(langs.is_empty());
-        assert!(malformed.is_empty());
+        assert_eq!(langs, [] as [String; 0]);
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2462,7 +2468,7 @@ Body text long enough to chunk through heading mode.
         let md = "---\nlanguage: \"rust\"\n---\n# x\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
         assert_eq!(langs, vec!["rust".to_string()]);
-        assert!(malformed.is_empty());
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]
@@ -2481,8 +2487,8 @@ Body text long enough to chunk through heading mode.
     fn parse_language_no_frontmatter_returns_empty() {
         let md = "# Just a markdown document\nNo frontmatter.\n";
         let (langs, malformed) = parse_frontmatter_language_list(md, "p.md");
-        assert!(langs.is_empty());
-        assert!(malformed.is_empty());
+        assert_eq!(langs, [] as [String; 0]);
+        assert_eq!(malformed, [] as [MalformedLanguageEntry; 0]);
     }
 
     #[test]

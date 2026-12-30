@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Building lore from source now needs Rust 1.101 or later. (#105)
+
 ### Fixed
 
 - Unpacking a release archive no longer makes the folder you unpack into private to its owner.

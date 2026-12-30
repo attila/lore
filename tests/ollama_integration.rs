@@ -327,7 +327,7 @@ fn ollama_stale_embeddings_removed() {
 
     let result = ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
     assert_eq!(result.files_processed, 2);
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
 
     // Both should be findable via vector search.
     let emb = embedder.embed("waterfall release model").unwrap();

@@ -242,7 +242,7 @@ fn re_ingesting_same_file_replaces_chunks_without_duplication() {
     // Rewrite the file on disk, then re-ingest.
     write_md(dir, "note.md", "Note", "Replacement body");
     let result = single_file_ingest(&db, dir, "note.md", false);
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
 
     let second = db.stats().unwrap().chunks;
     assert_eq!(first, second, "re-ingest must replace, not append");
@@ -275,13 +275,13 @@ fn rejects_path_outside_knowledge_directory() {
         &|_| {},
     );
 
-    assert!(!result.errors.is_empty());
+    assert_ne!(result.errors, [] as [String; 0]);
     assert!(
         result.errors[0].contains("escapes the knowledge directory"),
         "unexpected error: {}",
         result.errors[0]
     );
-    assert!(db.source_files().unwrap().is_empty());
+    assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn rejects_non_markdown_extension() {
     let db = memory_db();
     let result = single_file_ingest(&db, dir, "notes.txt", false);
 
-    assert!(!result.errors.is_empty());
+    assert_ne!(result.errors, [] as [String; 0]);
     assert!(
         result.errors[0].contains("Unsupported extension"),
         "unexpected error: {}",
@@ -311,13 +311,13 @@ fn respects_loreignore_without_force() {
     let db = memory_db();
     let result = single_file_ingest(&db, dir, "draft.md", false);
 
-    assert!(!result.errors.is_empty());
+    assert_ne!(result.errors, [] as [String; 0]);
     assert!(
         result.errors[0].contains(".loreignore"),
         "error should mention .loreignore: {}",
         result.errors[0]
     );
-    assert!(db.source_files().unwrap().is_empty());
+    assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn rejects_directory_path() {
         &|_| {},
     );
 
-    assert!(!result.errors.is_empty());
+    assert_ne!(result.errors, [] as [String; 0]);
     // The canonicalised directory path is rejected by the extension check
     // or the is_file() guard, depending on platform — both are expected.
     let msg = &result.errors[0];
@@ -361,7 +361,7 @@ fn rejects_directory_path() {
         msg.contains("Not a regular file") || msg.contains("Unsupported extension"),
         "unexpected error: {msg}"
     );
-    assert!(db.source_files().unwrap().is_empty());
+    assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
 }
 
 #[cfg(unix)]
@@ -392,13 +392,13 @@ fn rejects_symlink_escaping_knowledge_dir() {
         &|_| {},
     );
 
-    assert!(!result.errors.is_empty());
+    assert_ne!(result.errors, [] as [String; 0]);
     assert!(
         result.errors[0].contains("escapes the knowledge directory"),
         "unexpected error: {}",
         result.errors[0]
     );
-    assert!(db.source_files().unwrap().is_empty());
+    assert_eq!(db.source_files().unwrap(), [] as [String; 0]);
 }
 
 #[test]
@@ -473,7 +473,7 @@ fn done_line_is_suppressed_when_single_file_ingest_fails() {
         &|_| {},
     );
 
-    assert!(!result.errors.is_empty());
+    assert_ne!(result.errors, [] as [String; 0]);
     match result.mode {
         ingest::IngestMode::SingleFile { path } => {
             assert!(
@@ -513,8 +513,8 @@ fn ingest_universal_pattern_records_source_and_emits_no_oversized_warning() {
     let result = single_file_ingest(&db, dir, "wf.md", false);
 
     assert_eq!(result.universal_sources, vec!["wf.md".to_string()]);
-    assert!(result.oversized_universal_bodies.is_empty());
-    assert!(result.near_miss_universal_tags.is_empty());
+    assert_eq!(result.oversized_universal_bodies, [] as [String; 0]);
+    assert_eq!(result.near_miss_universal_tags, [] as [String; 0]);
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn ingest_does_not_record_universal_source_when_tag_absent() {
     let db = memory_db();
     let result = single_file_ingest(&db, dir, "plain.md", false);
 
-    assert!(result.universal_sources.is_empty());
+    assert_eq!(result.universal_sources, [] as [String; 0]);
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn ingest_accepts_non_universal_body_above_universal_hard_cap() {
         result.chunks_created > 0,
         "non-universal oversized pattern must still index"
     );
-    assert!(result.universal_sources.is_empty());
+    assert_eq!(result.universal_sources, [] as [String; 0]);
 }
 
 #[test]
@@ -703,8 +703,8 @@ fn shared_section_heading_never_matches_the_title_column_after_single_file_inges
             .unwrap()
     };
 
-    assert!(sources("title:Trigger").is_empty());
-    assert!(sources("title:\"Counter-cases\"").is_empty());
+    assert_eq!(sources("title:Trigger"), [] as [String; 0]);
+    assert_eq!(sources("title:\"Counter-cases\""), [] as [String; 0]);
     assert_eq!(sources("title:Alpha"), ["alpha.md"]);
     assert_eq!(sources("title:Beta"), ["beta.md"]);
     assert_eq!(sources("Trigger"), ["alpha.md", "beta.md"]);

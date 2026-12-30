@@ -304,7 +304,7 @@ fn ingest_replaces_stale_data() {
 
     let result = ingest::ingest(&db, &embedder, dir, "heading", &|_| {});
     assert_eq!(result.files_processed, 1);
-    assert!(result.errors.is_empty());
+    assert_eq!(result.errors, [] as [String; 0]);
 
     // -- Verify stale data is gone --------------------------------------------
     let stats = db.stats().unwrap();
@@ -3000,7 +3000,7 @@ fn search_json_marks_every_result_as_a_strong_match_when_the_gate_passes() {
         .clone();
     let results: serde_json::Value = serde_json::from_slice(&output).unwrap();
     let results = results.as_array().unwrap();
-    assert!(!results.is_empty());
+    assert_ne!(results.as_slice(), [] as [serde_json::Value; 0]);
     assert!(
         results.iter().all(|r| r["closest_match"] == false),
         "{results:?}"
