@@ -8,8 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Before a tool runs, a shell command's search words are only its program names, long option names
-  and up to two plain words per program, plus its whole description. (#104)
+- Before a shell command runs, the hook searches with fewer of its words, so that paths, file names
+  and heredoc text seldom bring in patterns; program names, long option names, up to two plain words
+  per program and the whole description still count. (#104)
 - The hook takes no search words from certain messages that Claude Code writes itself, such as the
   notice that a background task has finished. (#104)
 - The hook takes search words from the text typed after a slash command, and no longer from the

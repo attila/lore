@@ -126,9 +126,11 @@ When an agent uses a tool, the hook extracts search terms from its input:
 | Transcript tail | Last user message (up to 200 bytes) | Additional context terms                            |
 
 A command adds only [selected words](search-mechanics.md#bash-signals): program names, the first two
-plain words after each and long option names. The description adds every word. In patterns about
-commands, name the subcommands and long options, because short names such as `gh` and `pr` are
-dropped. A file name inside a command seldom surfaces a pattern.
+plain words after each and long option names. The description adds every word. A file name inside a
+command seldom surfaces a pattern.
+
+In patterns about commands, name the longer subcommands and the long options, such as `create` and
+`--body-file`. Names under three characters, such as `gh` and `pr`, are dropped.
 
 The terms are assembled into an FTS5 query. When a language is detected, the query takes the form
 `rust AND (validate OR email)`. When multiple languages are inferred from shared signals (e.g.
