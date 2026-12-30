@@ -13,6 +13,12 @@ updates:
       interval: monthly
     allow:
       - dependency-type: all
+    ignore:
+      # ureq 3.6 defaults to AWS-LC, which does not build for the macOS targets.
+      - dependency-name: ureq
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
     groups:
       cargo:
         patterns:
