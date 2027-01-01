@@ -38,13 +38,13 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: just
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: dprint@0.53.1
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-deny
       - name: Install Vale
@@ -99,7 +99,7 @@ jobs:
         with:
           version: 0.17.1
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-zigbuild@0.25.0
 
@@ -232,7 +232,7 @@ jobs:
       - name: Mint a token for the tap
         if: env.PRERELEASE == 'false'
         id: tap-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.TAP_APP_ID }}
           private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
